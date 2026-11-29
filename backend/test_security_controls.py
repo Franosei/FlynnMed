@@ -50,6 +50,29 @@ def test_clinical_gateway_fails_closed_without_production_approval(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("model", "options", "expected_options"),
+    [
+        ("gpt-6-luna", {"temperature": 0.2}, {"temperature": 0.2, "reasoning_effort": "none"}),
+        (
+            "gpt-6-luna",
+            {"temperature": 0.2, "stream": True},
+            {"temperature": 0.2, "stream": True, "reasoning_effort": "none"},
+        ),
+        ("gpt-6-luna", {"temperature": 0.2, "reasoning_effort": "high"}, {"reasoning_effort": "high"}),
+        ("gpt-6-luna", {}, {}),
+        ("gpt-5.4-mini", {"temperature": 0.2}, {"temperature": 0.2}),
+    ],
+)
+def test_clinical_gateway_uses_compatible_luna_sampling(monkeypatch, model, options, expected_options):
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    raw = _Client()
+    guarded = guard_clinical_client(raw, purpose="test")
+
+    assert guarded.chat.completions.create(model=model, messages=[], **options) == "ok"
+    assert raw.operation.kwargs == {"model": model, "messages": [], **expected_options}
+
+
+@pytest.mark.parametrize(
     ("method", "path", "name"),
     [
         ("POST", "/api/auth/login", "login"),

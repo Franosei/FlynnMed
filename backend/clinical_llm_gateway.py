@@ -80,6 +80,11 @@ class _Gateway:
         }
         if is_production() and (not approved_models or (model and model not in approved_models)):
             raise ClinicalLLMPolicyError("The requested model is not present in LLM_APPROVED_MODELS.")
+        if model == "gpt-6-luna" and "messages" in kwargs and "temperature" in kwargs:
+            # Luna defaults to medium reasoning and accepts custom sampling only with none.
+            kwargs.setdefault("reasoning_effort", "none")
+            if kwargs["reasoning_effort"] != "none":
+                kwargs.pop("temperature")
         request_id = uuid.uuid4().hex
         logger.info(
             "clinical_llm_request request_id=%s purpose=%s model=%s contains_phi=%s",
