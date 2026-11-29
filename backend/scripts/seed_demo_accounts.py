@@ -51,6 +51,407 @@ AISHA_USERNAME = "demo.patient.aisha"
 AISHA_PASSWORD = "DemoAisha!2026"
 AISHA_MRN = "FM-YE5X-1AMA"
 
+NURSE_USERNAME = "demo.nurse.grace"
+NURSE_PASSWORD = "DemoNurse!2026"
+MIDWIFE_USERNAME = "demo.midwife.hannah"
+MIDWIFE_PASSWORD = "DemoMidwife!2026"
+PHYSIO_USERNAME = "demo.physio.daniel"
+PHYSIO_PASSWORD = "DemoPhysio!2026"
+HEALTH_WORKER_USERNAME = "demo.clinician.priya"
+HEALTH_WORKER_PASSWORD = "DemoHealthWorker!2026"
+
+ROBERT_USERNAME = "demo.patient.robert"
+ROBERT_PASSWORD = "DemoRobert!2026"
+ROBERT_MRN = "FM-R8BT-42QK"
+SOFIA_USERNAME = "demo.patient.sofia"
+SOFIA_PASSWORD = "DemoSofia!2026"
+SOFIA_MRN = "FM-S6MT-28WK"
+LIAM_USERNAME = "demo.patient.liam"
+LIAM_PASSWORD = "DemoLiam!2026"
+LIAM_MRN = "FM-L4MS-73PX"
+ELEANOR_USERNAME = "demo.patient.eleanor"
+ELEANOR_PASSWORD = "DemoEleanor!2026"
+ELEANOR_MRN = "FM-E7CH-55NV"
+
+
+ADDITIONAL_CLINICIAN_DEMOS = (
+    {
+        "slug": "nurse-grace-robert",
+        "clinician": {
+            "username": NURSE_USERNAME,
+            "password": NURSE_PASSWORD,
+            "email": "demo.nurse.grace@flynnmed.example",
+            "display_name": "Grace Mensah",
+            "role": "Nurse",
+            "organization": "FlynnMed Community Nursing Service",
+            "care_context": "Community nursing, respiratory monitoring, medicines support, and escalation planning",
+        },
+        "patient": {
+            "username": ROBERT_USERNAME,
+            "password": ROBERT_PASSWORD,
+            "email": "demo.patient.robert@flynnmed.example",
+            "display_name": "Robert Mills",
+            "mrn": ROBERT_MRN,
+            "date_of_birth": date(1954, 2, 11),
+            "biological_sex": "Male",
+        },
+        "conditions": [
+            {
+                "name": "Chronic obstructive pulmonary disease",
+                "status": "active",
+                "recorded_on": "2017-05-22",
+                "notes": "Stable COPD with a community respiratory review plan.",
+            },
+            {
+                "name": "Hypertension",
+                "status": "active",
+                "recorded_on": "2019-11-08",
+                "notes": "Home blood-pressure monitoring requested monthly.",
+            },
+        ],
+        "medications": [
+            {
+                "name": "Tiotropium inhaler",
+                "dose": "18 micrograms",
+                "schedule": "Once daily",
+                "reason": "COPD maintenance treatment",
+                "started_on": "2022-03-10",
+                "notes": "Inhaler technique reviewed by the respiratory nurse.",
+            }
+        ],
+        "allergies": [
+            {
+                "name": "Codeine",
+                "reaction": "Generalised itchy rash",
+                "severity": "moderate",
+                "allergy_type": "drug",
+                "confirmed": True,
+                "notes": "Recorded after treatment in 2016; no airway symptoms.",
+            }
+        ],
+        "vitals": [
+            {
+                "recorded_on": "2026-08-17",
+                "type": "Oxygen saturation",
+                "value": "94",
+                "unit": "%",
+                "notes": "Resting on room air at the usual baseline.",
+            },
+            {
+                "recorded_on": "2026-08-17",
+                "type": "Blood pressure",
+                "value": "134/82",
+                "unit": "mmHg",
+                "notes": "Seated community-clinic reading.",
+            },
+        ],
+        "symptoms": [
+            {
+                "symptom": "Exertional breathlessness",
+                "logged_for": "2026-08-17",
+                "severity": 4,
+                "triggers": "Walking uphill",
+                "notes": "Settles with rest; no fever, chest pain, or change in sputum recorded.",
+            }
+        ],
+        "question": "My breathing is a little worse on hills. What should I record for my nurse review?",
+        "answer": (
+            "Record when breathlessness occurs, activity level, inhaler use, cough or sputum changes, temperature, "
+            "and oxygen readings if your care plan asks for them. Contact the clinical team sooner for a clear "
+            "change from baseline, and use urgent services for severe or rapidly worsening breathlessness."
+        ),
+        "note": {
+            "subjective": "Mild increase in exertional breathlessness on hills without infective symptoms.",
+            "objective": "Resting oxygen saturation 94% on room air; BP 134/82 mmHg.",
+            "assessment": "COPD currently close to recorded baseline; continue monitoring for deterioration.",
+            "plan": "Review inhaler technique, symptom diary, sputum change, and escalation plan at the nursing review.",
+            "urgency_level": "routine",
+            "requires_gp_visit": False,
+            "gp_visit_reason": "Escalate for a sustained change from baseline or new concerning symptoms.",
+        },
+        "summary": "COPD and hypertension are active. Review exertional breathlessness, resting oxygen saturation, inhaler technique, and the patient's escalation plan.",
+        "grant_reason": "Community respiratory monitoring and COPD self-management support (fictional demo).",
+    },
+    {
+        "slug": "midwife-hannah-sofia",
+        "clinician": {
+            "username": MIDWIFE_USERNAME,
+            "password": MIDWIFE_PASSWORD,
+            "email": "demo.midwife.hannah@flynnmed.example",
+            "display_name": "Hannah Clarke",
+            "role": "Midwife",
+            "organization": "FlynnMed Maternity Unit",
+            "care_context": "Antenatal and postnatal assessment, maternity safety-netting, and continuity of care",
+        },
+        "patient": {
+            "username": SOFIA_USERNAME,
+            "password": SOFIA_PASSWORD,
+            "email": "demo.patient.sofia@flynnmed.example",
+            "display_name": "Sofia Bennett",
+            "mrn": SOFIA_MRN,
+            "date_of_birth": date(1992, 9, 18),
+            "biological_sex": "Female",
+        },
+        "conditions": [
+            {
+                "name": "Pregnancy, 28 weeks gestation",
+                "status": "active",
+                "recorded_on": "2026-08-14",
+                "notes": "Singleton pregnancy with routine antenatal follow-up documented.",
+            }
+        ],
+        "medications": [
+            {
+                "name": "Pregnancy multivitamin",
+                "dose": "One tablet",
+                "schedule": "Once daily",
+                "reason": "Antenatal supplementation",
+                "started_on": "2026-03-03",
+                "notes": "Recorded by the patient at booking.",
+            }
+        ],
+        "allergies": [
+            {
+                "name": "Chlorhexidine",
+                "reaction": "Contact dermatitis",
+                "severity": "moderate",
+                "allergy_type": "other",
+                "confirmed": True,
+                "notes": "Use an alternative skin preparation where clinically appropriate.",
+            }
+        ],
+        "vitals": [
+            {
+                "recorded_on": "2026-08-14",
+                "type": "Blood pressure",
+                "value": "112/70",
+                "unit": "mmHg",
+                "notes": "Routine antenatal clinic reading.",
+            },
+            {
+                "recorded_on": "2026-08-14",
+                "type": "Weight",
+                "value": "72.1",
+                "unit": "kg",
+                "notes": "Antenatal review measurement.",
+            },
+        ],
+        "symptoms": [
+            {
+                "symptom": "Pelvic girdle discomfort",
+                "logged_for": "2026-08-15",
+                "severity": 4,
+                "triggers": "Stairs and turning in bed",
+                "notes": "No bleeding, fluid loss, regular contractions, or reduced fetal movement reported.",
+            }
+        ],
+        "question": "Pelvic pain is making stairs difficult. What should I tell my midwife?",
+        "answer": (
+            "Describe where the pain is, when it started, which movements worsen it, how it affects walking and sleep, "
+            "and what you have tried. Contact maternity triage promptly for bleeding, fluid loss, regular painful "
+            "contractions, reduced fetal movement, or severe or rapidly worsening symptoms."
+        ),
+        "note": {
+            "subjective": "Pelvic girdle discomfort with stairs and turning in bed; no maternity warning symptoms reported.",
+            "objective": "BP 112/70 mmHg at 28-week antenatal review.",
+            "assessment": "Mechanical pelvic girdle discomfort in pregnancy without currently recorded red flags.",
+            "plan": "Review function, maternity warning symptoms, supportive measures, and physiotherapy referral if needed.",
+            "urgency_level": "routine",
+            "requires_gp_visit": False,
+            "gp_visit_reason": "Continue maternity follow-up and escalate immediately if warning symptoms develop.",
+        },
+        "summary": "At 28 weeks of pregnancy, Sofia reports pelvic girdle discomfort affecting stairs and sleep. Review function, warning symptoms, BP, and whether maternity physiotherapy support is needed.",
+        "grant_reason": "Antenatal continuity and assessment of pelvic girdle discomfort (fictional demo).",
+    },
+    {
+        "slug": "physio-daniel-liam",
+        "clinician": {
+            "username": PHYSIO_USERNAME,
+            "password": PHYSIO_PASSWORD,
+            "email": "demo.physio.daniel@flynnmed.example",
+            "display_name": "Daniel Okafor",
+            "role": "Physiotherapist",
+            "organization": "FlynnMed Rehabilitation Centre",
+            "care_context": "Musculoskeletal assessment, rehabilitation planning, functional monitoring, and referral",
+        },
+        "patient": {
+            "username": LIAM_USERNAME,
+            "password": LIAM_PASSWORD,
+            "email": "demo.patient.liam@flynnmed.example",
+            "display_name": "Liam Carter",
+            "mrn": LIAM_MRN,
+            "date_of_birth": date(1981, 1, 30),
+            "biological_sex": "Male",
+        },
+        "conditions": [
+            {
+                "name": "Mechanical low back pain",
+                "status": "active",
+                "recorded_on": "2026-07-28",
+                "notes": "Started after lifting boxes; no neurological deficit documented.",
+            }
+        ],
+        "medications": [
+            {
+                "name": "Paracetamol",
+                "dose": "As directed on the label",
+                "schedule": "When required",
+                "reason": "Short-term back-pain relief",
+                "started_on": "2026-07-29",
+                "notes": "Patient reports occasional use only.",
+            }
+        ],
+        "allergies": [
+            {
+                "name": "Adhesive dressings",
+                "reaction": "Localised skin rash",
+                "severity": "mild",
+                "allergy_type": "other",
+                "confirmed": True,
+                "notes": "Use low-allergy adhesive products if taping is considered.",
+            }
+        ],
+        "vitals": [
+            {
+                "recorded_on": "2026-08-16",
+                "type": "Weight",
+                "value": "84.3",
+                "unit": "kg",
+                "notes": "Recorded at the rehabilitation assessment.",
+            }
+        ],
+        "symptoms": [
+            {
+                "symptom": "Lower back pain",
+                "logged_for": "2026-08-16",
+                "severity": 5,
+                "triggers": "Prolonged sitting and lifting",
+                "notes": "No leg weakness, saddle numbness, or bladder or bowel change reported.",
+            }
+        ],
+        "question": "My back is improving, but sitting still aggravates it. How should I prepare for physiotherapy?",
+        "answer": (
+            "Note which positions and activities change the pain, how long you can sit or walk, sleep effects, work demands, "
+            "and any leg symptoms. Seek urgent assessment for new weakness, saddle numbness, or bladder or bowel changes."
+        ),
+        "note": {
+            "subjective": "Improving low back pain remains aggravated by prolonged sitting and lifting.",
+            "objective": "Walking is unrestricted; reported pain severity 5/10 after prolonged sitting.",
+            "assessment": "Mechanical low back pain with improving function and no recorded neurological red flags.",
+            "plan": "Assess movement tolerance, agree graded loading, review workstation factors, and reinforce red-flag advice.",
+            "urgency_level": "routine",
+            "requires_gp_visit": False,
+            "gp_visit_reason": "Refer for medical review if neurological symptoms, systemic features, or deterioration develop.",
+        },
+        "summary": "Mechanical low back pain is improving but remains sensitive to sitting and lifting. Review functional tolerance, neurological screening, graded loading, and work demands.",
+        "grant_reason": "Musculoskeletal assessment and rehabilitation planning (fictional demo).",
+    },
+    {
+        "slug": "health-worker-priya-eleanor",
+        "clinician": {
+            "username": HEALTH_WORKER_USERNAME,
+            "password": HEALTH_WORKER_PASSWORD,
+            "email": "demo.clinician.priya@flynnmed.example",
+            "display_name": "Priya Shah",
+            "role": "Other Clinician",
+            "organization": "FlynnMed Integrated Care Hub",
+            "care_context": "Scope-aware medicines review, chronic-condition coordination, and multidisciplinary follow-up",
+        },
+        "patient": {
+            "username": ELEANOR_USERNAME,
+            "password": ELEANOR_PASSWORD,
+            "email": "demo.patient.eleanor@flynnmed.example",
+            "display_name": "Eleanor Hughes",
+            "mrn": ELEANOR_MRN,
+            "date_of_birth": date(1948, 7, 9),
+            "biological_sex": "Female",
+        },
+        "conditions": [
+            {
+                "name": "Chronic kidney disease stage 3a",
+                "status": "active",
+                "recorded_on": "2021-04-06",
+                "notes": "Renal function monitored in primary care.",
+            },
+            {
+                "name": "Osteoarthritis of both knees",
+                "status": "active",
+                "recorded_on": "2018-10-19",
+                "notes": "Managed with activity pacing and non-NSAID analgesia.",
+            },
+        ],
+        "medications": [
+            {
+                "name": "Ramipril",
+                "dose": "5 mg",
+                "schedule": "Once daily",
+                "reason": "Blood-pressure and kidney protection plan",
+                "started_on": "2021-05-02",
+                "notes": "Renal function and potassium monitored by the clinical team.",
+            },
+            {
+                "name": "Paracetamol",
+                "dose": "As directed on the label",
+                "schedule": "When required",
+                "reason": "Knee osteoarthritis pain",
+                "started_on": "2019-01-12",
+                "notes": "Recorded as intermittent use.",
+            },
+        ],
+        "allergies": [
+            {
+                "name": "Trimethoprim",
+                "reaction": "Widespread rash",
+                "severity": "moderate",
+                "allergy_type": "drug",
+                "confirmed": True,
+                "notes": "Documented after a previous antibiotic course.",
+            }
+        ],
+        "vitals": [
+            {
+                "recorded_on": "2026-08-12",
+                "type": "eGFR",
+                "value": "48",
+                "unit": "mL/min/1.73m2",
+                "notes": "Stable compared with the previous recorded result.",
+            },
+            {
+                "recorded_on": "2026-08-12",
+                "type": "Blood pressure",
+                "value": "136/78",
+                "unit": "mmHg",
+                "notes": "Routine primary-care reading.",
+            },
+        ],
+        "symptoms": [
+            {
+                "symptom": "Bilateral knee stiffness",
+                "logged_for": "2026-08-13",
+                "severity": 4,
+                "triggers": "First steps after sitting",
+                "notes": "No hot swollen joint, trauma, or inability to bear weight reported.",
+            }
+        ],
+        "question": "What information should I bring to my medicines and kidney review?",
+        "answer": (
+            "Bring an up-to-date medicines list, including non-prescription products, recent blood-pressure readings, "
+            "and any available kidney blood-test results. Mention changes in urine, swelling, dizziness, illness, or pain-medicine use."
+        ),
+        "note": {
+            "subjective": "Requests medicines and kidney review; knee stiffness remains stable.",
+            "objective": "eGFR 48 mL/min/1.73m2 and BP 136/78 mmHg.",
+            "assessment": "Stable recorded CKD stage 3a with a need for routine medicines reconciliation and monitoring.",
+            "plan": "Reconcile prescribed and non-prescription medicines, review renal monitoring, and coordinate follow-up within scope.",
+            "urgency_level": "routine",
+            "requires_gp_visit": True,
+            "gp_visit_reason": "Routine CKD, blood-pressure, and medicines review.",
+        },
+        "summary": "CKD stage 3a and knee osteoarthritis are active. Review eGFR trend, BP, prescribed and non-prescription medicines, allergy status, and monitoring follow-up.",
+        "grant_reason": "Integrated medicines review and chronic-condition coordination (fictional demo).",
+    },
+)
+
 _DEMO_NAMESPACE = uuid.UUID("d9fb5316-f09f-4d5f-91ba-c037b16f75ad")
 
 
@@ -258,8 +659,122 @@ def _active_demo_grant(
     return grant
 
 
+def _seed_additional_clinician_case(db: Session, spec: dict) -> tuple[Account, Patient]:
+    """Create one role-specific clinician, populated patient, and active consent grant."""
+    slug = spec["slug"]
+    clinician_data = spec["clinician"]
+    patient_data = spec["patient"]
+
+    clinician = _account(
+        db,
+        username=clinician_data["username"],
+        password=clinician_data["password"],
+        email=clinician_data["email"],
+        display_name=clinician_data["display_name"],
+        kind=AccountKind.clinician,
+        role=clinician_data["role"],
+        organization=clinician_data["organization"],
+        care_context=clinician_data["care_context"],
+        follow_up_preferences="Prioritise changes in symptoms, observations, medicines, and overdue reviews",
+    )
+    patient = _demo_patient(
+        db,
+        slug=slug,
+        username=patient_data["username"],
+        password=patient_data["password"],
+        email=patient_data["email"],
+        display_name=patient_data["display_name"],
+        mrn=patient_data["mrn"],
+        date_of_birth=patient_data["date_of_birth"],
+        biological_sex=patient_data["biological_sex"],
+    )
+
+    model_specs = (
+        ("condition", Condition, spec["conditions"]),
+        ("medication", Medication, spec["medications"]),
+        ("allergy", Allergy, spec["allergies"]),
+        ("vitals", VitalsEntry, spec["vitals"]),
+        ("symptom", SymptomLog, spec["symptoms"]),
+    )
+    for label, model, rows in model_specs:
+        for index, values in enumerate(rows, start=1):
+            _add_once(
+                db,
+                model(
+                    id=_id(f"{slug}:{label}:{index}"),
+                    patient_id=patient.id,
+                    **values,
+                ),
+            )
+
+    _add_once(
+        db,
+        ChatMessage(
+            id=_id(f"{slug}:chat:question"),
+            patient_id=patient.id,
+            role="user",
+            content=spec["question"],
+            timestamp=_utc(2026, 8, 18, 9),
+            sources=[],
+            trace_id=None,
+            message_metadata={"demo_seed": True},
+        ),
+    )
+    _add_once(
+        db,
+        ChatMessage(
+            id=_id(f"{slug}:chat:answer"),
+            patient_id=patient.id,
+            role="assistant",
+            content=spec["answer"],
+            timestamp=_utc(2026, 8, 18, 9),
+            sources=[],
+            trace_id=f"demo-{slug}",
+            message_metadata={"demo_seed": True, "educational_only": True},
+        ),
+    )
+    _add_once(
+        db,
+        ClinicalNote(
+            id=_id(f"{slug}:clinical-note"),
+            patient_id=patient.id,
+            edited_by_account_id=clinician.id,
+            **spec["note"],
+        ),
+    )
+
+    db.flush()
+    grant = _active_demo_grant(
+        db,
+        slug=slug,
+        patient=patient,
+        clinician=clinician,
+        reason=spec["grant_reason"],
+    )
+    _add_once(
+        db,
+        PreVisitSummary(
+            id=_id(f"{slug}:previsit-summary"),
+            patient_id=patient.id,
+            status="released",
+            generation_trigger="released",
+            summary_text=f"Fictional demo record: {spec['summary']}",
+            authored_by_account_id=clinician.id,
+            authored_by_display_name=clinician.display_name,
+            authored_by_clinical_role=clinician.clinical_role,
+            authored_by_organization=clinician.organization,
+            consent_grant_id=grant.id,
+            released_at=_utc(2026, 8, 18, 10),
+            released_by_account_id=clinician.id,
+            released_by_display_name=clinician.display_name,
+            released_by_clinical_role=clinician.clinical_role,
+        ),
+    )
+    return clinician, patient
+
+
 def seed_demo_accounts(db: Session) -> dict[str, str | int]:
-    """Seed the demo patients, their charts, and Omar's active consent grants."""
+    """Seed every supported clinical role and their populated fictional caseload."""
 
     jane_account = _account(
         db,
@@ -689,6 +1204,9 @@ def seed_demo_accounts(db: Session) -> dict[str, str | int]:
         reason="Review of fatigue, thyroid replacement, and wellbeing (fictional demo).",
     )
 
+    for role_demo in ADDITIONAL_CLINICIAN_DEMOS:
+        _seed_additional_clinician_case(db, role_demo)
+
     db.commit()
     return {
         "patient_username": PATIENT_USERNAME,
@@ -696,6 +1214,9 @@ def seed_demo_accounts(db: Session) -> dict[str, str | int]:
         "clinician_username": CLINICIAN_USERNAME,
         "consent_status": ConsentStatus.active.value,
         "active_patient_count": 3,
+        "total_demo_clinician_count": 1 + len(ADDITIONAL_CLINICIAN_DEMOS),
+        "total_demo_patient_count": 3 + len(ADDITIONAL_CLINICIAN_DEMOS),
+        "total_active_grant_count": 3 + len(ADDITIONAL_CLINICIAN_DEMOS),
     }
 
 
@@ -705,7 +1226,9 @@ def main() -> None:
     print(
         "Demo accounts ready: "
         f"{result['patient_username']} ({result['patient_mrn']}) and "
-        f"{result['clinician_username']} with {result['active_patient_count']} active patient grants."
+        f"{result['clinician_username']} with {result['active_patient_count']} active patient grants; "
+        f"{result['total_demo_clinician_count']} clinicians, {result['total_demo_patient_count']} patients, "
+        f"and {result['total_active_grant_count']} active grants in total."
     )
 
 

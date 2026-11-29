@@ -279,12 +279,23 @@ Container and Procfile deployments seed these fictional records after database
 migrations. The operation is idempotent, so restarts do not duplicate the demo
 charts. To seed a database manually, run `py -m backend.scripts.seed_demo_accounts`.
 
-| Account | Username | Password | Demo details |
+| Professional | Role | Username | Password | Assigned fictional patients |
+| --- | --- | --- | --- | --- |
+| Dr. Omar Farouk | Doctor / Physician | `demo.dr.omar` | `DemoClinician!2026` | Jane Whitfield, Michael Reed, Aisha Khan |
+| Grace Mensah | Nurse | `demo.nurse.grace` | `DemoNurse!2026` | Robert Mills |
+| Hannah Clarke | Midwife | `demo.midwife.hannah` | `DemoMidwife!2026` | Sofia Bennett |
+| Daniel Okafor | Physiotherapist | `demo.physio.daniel` | `DemoPhysio!2026` | Liam Carter |
+| Priya Shah | Other Clinician | `demo.clinician.priya` | `DemoHealthWorker!2026` | Eleanor Hughes |
+
+| Patient | Username | Password | MRN |
 | --- | --- | --- | --- |
-| Jane Whitfield | `demo.patient.jane` | `DemoPatient!2026` | Patient, MRN `FM-CKTD-724Z` |
-| Michael Reed | `demo.patient.michael` | `DemoMichael!2026` | Patient, MRN `FM-H8DJ-10M1` |
-| Aisha Khan | `demo.patient.aisha` | `DemoAisha!2026` | Patient, MRN `FM-YE5X-1AMA` |
-| Dr. Omar Farouk | `demo.dr.omar` | `DemoClinician!2026` | Doctor with active record and chat-history grants for all three patients |
+| Jane Whitfield | `demo.patient.jane` | `DemoPatient!2026` | `FM-CKTD-724Z` |
+| Michael Reed | `demo.patient.michael` | `DemoMichael!2026` | `FM-H8DJ-10M1` |
+| Aisha Khan | `demo.patient.aisha` | `DemoAisha!2026` | `FM-YE5X-1AMA` |
+| Robert Mills | `demo.patient.robert` | `DemoRobert!2026` | `FM-R8BT-42QK` |
+| Sofia Bennett | `demo.patient.sofia` | `DemoSofia!2026` | `FM-S6MT-28WK` |
+| Liam Carter | `demo.patient.liam` | `DemoLiam!2026` | `FM-L4MS-73PX` |
+| Eleanor Hughes | `demo.patient.eleanor` | `DemoEleanor!2026` | `FM-E7CH-55NV` |
 
 These credentials are public demo credentials. Keep `SEED_DEMO_ACCOUNTS=true`
 only on a demonstration deployment with fictional data, never on a system that

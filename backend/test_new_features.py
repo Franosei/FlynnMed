@@ -1,5 +1,5 @@
 import backend.user_store as user_store_module
-import fitz
+import pymupdf
 from backend.gp_summary import build_gp_summary_pdf, build_summary_pdf
 from backend.medication_checker import MedicationInteractionChecker
 from backend.symptom_tracker import build_symptom_pattern_summary
@@ -171,7 +171,7 @@ def test_health_summary_uses_latest_data_before_previous_history():
         ],
     )
 
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     text = "\n".join(page.get_text() for page in doc)
 
     assert text.index("Current Clinical Snapshot") < text.index("Relevant Past Medical History")
@@ -193,7 +193,7 @@ def test_patient_summary_uses_plain_language_sections():
         vitals=[],
     )
 
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     text = "\n".join(page.get_text() for page in doc)
 
     assert "Current Health Snapshot" in text
@@ -252,7 +252,7 @@ def test_patient_summary_filters_prompt_repetition_and_source_noise():
         ],
     )
 
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     text = "\n".join(page.get_text() for page in doc)
 
     assert "Current health issue: Acute kidney injury" in text
@@ -284,7 +284,7 @@ def test_gp_summary_uses_medications_mentioned_in_longitudinal_memory():
         triage_summaries=[],
     )
 
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     text = "\n".join(page.get_text() for page in doc)
 
     assert "Medications" in text

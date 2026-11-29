@@ -4,7 +4,7 @@ import json
 import os
 from typing import Dict, List, Optional
 
-import fitz
+import pymupdf
 
 from backend.user_store import compute_current_age
 from backend.model_config import DEFAULT_OPENAI_MODEL
@@ -53,7 +53,7 @@ def normalize_document_upload(document_bytes: bytes, mime_type: str, filename: s
     if not document_bytes.startswith(b"%PDF-"):
         raise DocumentAnalysisError("The uploaded file is not a valid PDF.")
     try:
-        with fitz.open(stream=document_bytes, filetype="pdf") as document:
+        with pymupdf.open(stream=document_bytes, filetype="pdf") as document:
             if document.needs_pass:
                 raise DocumentAnalysisError("Password-protected PDFs are not supported.")
             if document.page_count < 1 or document.page_count > MAX_DOCUMENT_PAGES:

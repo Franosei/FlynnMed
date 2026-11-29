@@ -12,8 +12,19 @@ from backend.auth.passwords import verify_password
 from backend.db import get_session_factory
 from backend.models.account import Account, AccountKind
 from backend.models.consent import ConsentGrant, ConsentScope, ConsentStatus
-from backend.models.patient import ChatMessage, Condition, Patient
+from backend.models.patient import (
+    Allergy,
+    ChatMessage,
+    ClinicalNote,
+    Condition,
+    Medication,
+    Patient,
+    PreVisitSummary,
+    SymptomLog,
+    VitalsEntry,
+)
 from backend.scripts.seed_demo_accounts import (
+    ADDITIONAL_CLINICIAN_DEMOS,
     AISHA_MRN,
     AISHA_PASSWORD,
     AISHA_USERNAME,
@@ -55,6 +66,9 @@ def test_demo_seed_is_idempotent_and_login_ready():
         second = seed_demo_accounts(db)
         assert first == second
         assert second["active_patient_count"] == 3
+        assert second["total_demo_clinician_count"] == 5
+        assert second["total_demo_patient_count"] == 7
+        assert second["total_active_grant_count"] == 7
         assert len(
             db.scalars(select(Condition).where(Condition.patient_id == patient.id)).all()
         ) == condition_count
@@ -107,3 +121,60 @@ def test_demo_seed_is_idempotent_and_login_ready():
                     ConsentGrant.status == ConsentStatus.active,
                 )
             ) == 1
+
+        expected_roles = {"Nurse", "Midwife", "Physiotherapist", "Other Clinician"}
+        seeded_roles = set()
+        for spec in ADDITIONAL_CLINICIAN_DEMOS:
+            clinician_spec = spec["clinician"]
+            patient_spec = spec["patient"]
+            clinician = db.scalar(
+                select(Account).where(Account.username == clinician_spec["username"])
+            )
+            patient_account = db.scalar(
+                select(Account).where(Account.username == patient_spec["username"])
+            )
+            assigned_patient = db.scalar(
+                select(Patient).where(Patient.account_id == patient_account.id)
+            )
+
+            assert clinician.account_kind == AccountKind.clinician
+            assert clinician.clinical_role == clinician_spec["role"]
+            seeded_roles.add(clinician.clinical_role)
+            assert verify_password(
+                clinician_spec["password"],
+                clinician.password_hash,
+                clinician.password_algo,
+                clinician.password_salt,
+            )
+            assert verify_password(
+                patient_spec["password"],
+                patient_account.password_hash,
+                patient_account.password_algo,
+                patient_account.password_salt,
+            )
+            assert assigned_patient.patient_id == patient_spec["mrn"]
+            assert db.scalar(
+                select(func.count()).select_from(ConsentGrant).where(
+                    ConsentGrant.patient_id == assigned_patient.id,
+                    ConsentGrant.clinician_account_id == clinician.id,
+                    ConsentGrant.status == ConsentStatus.active,
+                )
+            ) == 1
+
+            for model in (
+                Condition,
+                Medication,
+                Allergy,
+                VitalsEntry,
+                SymptomLog,
+                ChatMessage,
+                ClinicalNote,
+                PreVisitSummary,
+            ):
+                assert db.scalar(
+                    select(func.count()).select_from(model).where(
+                        model.patient_id == assigned_patient.id
+                    )
+                ) >= 1
+
+        assert seeded_roles == expected_roles

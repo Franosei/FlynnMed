@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Dict, List
 
-import fitz  # PyMuPDF
+import pymupdf
 
 
 def extract_text_from_pdf(file_path: Path) -> str:
@@ -20,7 +20,7 @@ def extract_text_from_pdf(file_path: Path) -> str:
         raise ValueError(f"Invalid PDF file: {file_path}")
 
     text = ""
-    with fitz.open(file_path) as doc:
+    with pymupdf.open(file_path) as doc:
         for page in doc:
             text += page.get_text()
     return text
@@ -37,7 +37,7 @@ def extract_text_from_pdf_bytes(data: bytes) -> str:
         raise ValueError("Empty PDF data.")
 
     text = ""
-    with fitz.open(stream=data, filetype="pdf") as doc:
+    with pymupdf.open(stream=data, filetype="pdf") as doc:
         for page in doc:
             text += page.get_text()
     return text
@@ -56,7 +56,7 @@ def render_pdf_pages_to_images(file_path: Path, max_pages: int = 6, dpi: int = 1
         raise ValueError(f"Invalid PDF file: {file_path}")
 
     images: List[bytes] = []
-    with fitz.open(file_path) as doc:
+    with pymupdf.open(file_path) as doc:
         for page in doc[:max_pages]:
             pixmap = page.get_pixmap(dpi=dpi)
             images.append(pixmap.tobytes("png"))

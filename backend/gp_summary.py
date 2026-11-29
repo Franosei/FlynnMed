@@ -5,7 +5,7 @@ import re
 from textwrap import wrap
 from typing import Dict, Iterable, List, Optional
 
-import fitz
+import pymupdf
 
 
 
@@ -636,7 +636,7 @@ def _get_summary_config(role_key: str) -> Dict:
 
 
 def _draw_page_frame(
-    page: fitz.Page,
+    page: pymupdf.Page,
     display_name: str,
     exported_at: str,
     page_number: int,
@@ -644,12 +644,12 @@ def _draw_page_frame(
     footer_text: str = "",
 ) -> None:
     page.draw_rect(
-        fitz.Rect(MARGIN_X, MARGIN_Y, PAGE_WIDTH - MARGIN_X, PAGE_HEIGHT - MARGIN_Y),
+        pymupdf.Rect(MARGIN_X, MARGIN_Y, PAGE_WIDTH - MARGIN_X, PAGE_HEIGHT - MARGIN_Y),
         color=(0.11, 0.23, 0.28),
         width=0.7,
     )
     page.draw_rect(
-        fitz.Rect(MARGIN_X, MARGIN_Y, PAGE_WIDTH - MARGIN_X, MARGIN_Y + HEADER_BOX_HEIGHT),
+        pymupdf.Rect(MARGIN_X, MARGIN_Y, PAGE_WIDTH - MARGIN_X, MARGIN_Y + HEADER_BOX_HEIGHT),
         color=(0.09, 0.23, 0.28),
         fill=(0.09, 0.23, 0.28),
     )
@@ -679,21 +679,21 @@ def _draw_page_frame(
 
 
 def _new_page(
-    doc: fitz.Document,
+    doc: pymupdf.Document,
     display_name: str,
     exported_at: str,
     page_number: int,
     doc_title: str = "Health Summary",
     footer_text: str = "",
-) -> fitz.Page:
+) -> pymupdf.Page:
     page = doc.new_page(width=PAGE_WIDTH, height=PAGE_HEIGHT)
     _draw_page_frame(page, display_name, exported_at, page_number, doc_title, footer_text)
     return page
 
 
 def _ensure_space(
-    doc: fitz.Document,
-    page: fitz.Page,
+    doc: pymupdf.Document,
+    page: pymupdf.Page,
     y: int,
     lines_needed: int,
     display_name: str,
@@ -701,7 +701,7 @@ def _ensure_space(
     page_number: int,
     doc_title: str = "Health Summary",
     footer_text: str = "",
-) -> tuple[fitz.Page, int, int]:
+) -> tuple[pymupdf.Page, int, int]:
     estimated_height = 16 + (max(lines_needed, 1) * LINE_HEIGHT) + SECTION_GAP
     if y + estimated_height <= CONTENT_END_Y:
         return page, y, page_number
@@ -1024,7 +1024,7 @@ def build_summary_pdf(
     doc_title = config["title"]
     footer_text = config["footer"]
 
-    doc = fitz.open()
+    doc = pymupdf.open()
     display_name = user_profile.get("display_name") or "Patient"
     exported_at = datetime.now(timezone.utc).strftime("%d %b %Y")
     memory_snapshot_lines = _clean_lines(

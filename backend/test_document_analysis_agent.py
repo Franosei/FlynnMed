@@ -1,6 +1,6 @@
 import json
 
-import fitz
+import pymupdf
 import pytest
 
 from backend.document_analysis_agent import (
@@ -64,7 +64,7 @@ def test_validate_document_upload_rejects_empty_bytes():
 
 
 def test_normalize_document_rewrites_and_scrubs_metadata_and_attachments():
-    document = fitz.open()
+    document = pymupdf.open()
     document.new_page().insert_text((72, 72), "Clinical report")
     document.set_metadata({"author": "Patient Name"})
     document.embfile_add("payload.txt", b"not retained")
@@ -73,7 +73,7 @@ def test_normalize_document_rewrites_and_scrubs_metadata_and_attachments():
 
     normalized, mime = normalize_document_upload(original, "application/pdf", "report.pdf")
 
-    with fitz.open(stream=normalized, filetype="pdf") as checked:
+    with pymupdf.open(stream=normalized, filetype="pdf") as checked:
         assert mime == "application/pdf"
         assert checked.page_count == 1
         assert not checked.embfile_names()
