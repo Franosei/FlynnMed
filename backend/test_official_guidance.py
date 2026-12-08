@@ -4,6 +4,45 @@ from time import monotonic, time
 from backend.official_guidance import OfficialGuidanceEngine
 
 
+def test_pregnancy_anaemia_prefetch_fetches_only_matching_publisher_pages(monkeypatch):
+    calls = []
+
+    def get_page(url, **kwargs):
+        calls.append(url)
+        response = _MedicinePageResponse(url)
+        response.text = (
+            "<main><p>Iron deficiency can contribute to anaemia during pregnancy, "
+            "and should be evaluated in the appropriate clinical context.</p></main>"
+        )
+        return response
+
+    monkeypatch.setattr("backend.official_guidance.requests.get", get_page)
+    engine = OfficialGuidanceEngine()
+    futures = engine.prefetch_direct_guidance("What are the main causes of anemia in pregnancy?")
+    sources = [source for future in futures for source in future.result(timeout=2)]
+
+    assert {source["authority"] for source in sources} == {"WHO", "British Society for Haematology"}
+    assert len(calls) == 2
+    assert all("Iron deficiency" in source["detail_snippet"] for source in sources)
+    assert engine.prefetch_direct_guidance("What is a lipid profile?") == []
+
+
+def test_sore_throat_excerpt_preserves_emergency_route_with_short_symptom_list(monkeypatch):
+    def get_page(url, **kwargs):
+        response = _MedicinePageResponse(url)
+        response.text = """
+        <main><h2>Immediate action required: Call emergency services now if:</h2>
+        <div><ul><li>you cannot swallow</li><li>you are drooling</li></ul></div>
+        <h2>Other information</h2><p>Some sore throats improve within a week.</p></main>
+        """
+        return response
+
+    monkeypatch.setattr("backend.official_guidance.requests.get", get_page)
+    future, = OfficialGuidanceEngine().prefetch_direct_guidance("I have a severe sore throat")
+    source, = future.result(timeout=2)
+    assert "Call emergency services now if: you cannot swallow you are drooling" in source["detail_snippet"]
+
+
 class _MedicinePageResponse:
     status_code = 200
 

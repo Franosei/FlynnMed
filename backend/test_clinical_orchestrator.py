@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from backend.clinical_orchestrator import AgenticRetrievalLoop, ClinicalOrchestrator
+from backend.context_graph import build_context_graph
 from backend.intent_risk_classifier import IntentClassification
 
 
@@ -18,7 +19,7 @@ class _FakePubMed:
 
 
 class _FakeOfficialGuidance:
-    def search(self, queries, top_k, preferred=None, *, refresh=False):
+    def search(self, queries, top_k, preferred=None, *, refresh=False, deadline=None):
         return []
 
 
@@ -77,6 +78,72 @@ def test_stroke_prescreen_routes_patient_and_nurse_before_retrieval(monkeypatch)
         bundle = orchestrator.prescreen_crisis(question, None, {"role": role}, [])
         assert bundle["payload"]["trace"]["retrieval_mode"] == "crisis_escalation"
         assert expected_action in bundle["payload"]["answer_markdown"].lower()
+
+
+def test_clinical_starter_asks_for_the_presentation_without_searching(monkeypatch):
+    orchestrator = _build_orchestrator(monkeypatch)
+
+    def unexpected_call(*args, **kwargs):
+        raise AssertionError("Case intake needs no classification or retrieval")
+
+    monkeypatch.setattr(orchestrator.intent_classifier, "classify", unexpected_call)
+    monkeypatch.setattr(AgenticRetrievalLoop, "run", unexpected_call)
+    bundle = orchestrator.prepare_bundle(
+        question="Talk through a clinical presentation with me.", user=None,
+        user_profile={"role": "nurse"}, longitudinal_memory_summary="",
+    )
+
+    assert bundle["payload"]["trace"]["retrieval_mode"] == "case_intake"
+    assert "presenting concern" in bundle["payload"]["answer_markdown"]
+
+
+def test_sore_throat_fallback_keeps_unrelated_chart_entries_out(monkeypatch):
+    orchestrator = _build_orchestrator(monkeypatch)
+    orchestrator.intent_classifier.classify = lambda *a, **kw: IntentClassification(
+        intent_category="symptom_triage", risk_level="routine", pathway_hint="general_triage",
+    )
+    monkeypatch.setattr(AgenticRetrievalLoop, "run", lambda *args, **kwargs: {})
+    question = "I have been developing severe sore throat and some minor headaches"
+    conditions = [{"name": "Asthma", "status": "active"}, {"name": "Type 2 diabetes"}]
+    graph = build_context_graph(
+        question=question, conditions=conditions,
+        relationships=[{
+            "source_name": "Metformin", "relation": "taken_for", "target_name": "Type 2 diabetes",
+        }],
+    )
+    bundle = orchestrator.prepare_bundle(
+        question=question, user=None, user_profile={"role": "patient"},
+        longitudinal_memory_summary="", conditions=conditions, context_graph=graph,
+    )
+
+    answer = bundle["payload"]["answer_markdown"]
+    assert "swallow fluids and saliva" in answer
+    assert "nhs.uk/symptoms/sore-throat/" in answer
+    assert "asthma" not in answer.lower()
+    assert "metformin" not in answer.lower()
+
+
+def test_answer_context_uses_relevant_dated_history_from_multiple_record_types(monkeypatch):
+    orchestrator = _build_orchestrator(monkeypatch)
+    graph = build_context_graph(
+        question="What should I discuss at my next migraine review?",
+        symptom_logs=[{"symptom": "Migraine", "logged_for": "2024-10-01", "notes": "Started during a night shift"}]
+        + [{"symptom": "Back pain"}] * 25,
+        clinical_notes=[
+            {"created_at": "2024-10-02T09:00:00Z", "assessment": "Migraine pattern after a rota change"},
+            {"created_at": "2024-10-04T09:00:00Z", "assessment": "Back pain after lifting"},
+        ],
+        care_plans=[{"title": "Migraine tracking", "status": "active", "gp_prep_summary": "Review shift pattern"}],
+    )
+    context = orchestrator._build_role_context(
+        combined_sources=[], personal_context=[], policy_decision=SimpleNamespace(context_notes=[]),
+        pathway_context=None, clinical_decision=None, context_graph=graph,
+    )
+
+    assert "2024-10-01" in context and "night shift" in context
+    assert "prior clinical note: 2024-10-02" in context and "rota change" in context
+    assert "saved care plan: Migraine tracking (active" in context
+    assert "Back pain" not in context
 
 
 def test_same_question_is_grounded_in_each_chart_when_evidence_is_unavailable(monkeypatch):
@@ -383,7 +450,7 @@ def test_live_retrieval_runs_before_any_medicine_snapshot_is_used():
             calls.append("medicine")
             return live_sources
 
-        def search_guidance(*args, refresh=False):
+        def search_guidance(*args, refresh=False, deadline=None):
             assert refresh is True
             calls.append("guidance")
             return []
@@ -521,7 +588,7 @@ class _FakeOfficialGuidanceSequenced:
         self._responses = list(responses)
         self.calls = []
 
-    def search(self, queries, top_k, preferred=None, *, refresh=False):
+    def search(self, queries, top_k, preferred=None, *, refresh=False, deadline=None):
         self.calls.append(list(queries))
         if self._responses:
             return self._responses.pop(0)

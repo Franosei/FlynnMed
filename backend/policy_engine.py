@@ -216,14 +216,14 @@ class PolicyEngine:
         decision.context_notes.append(
             "POLICY NOTE: Pregnancy context is present. "
             "Apply heightened caution for all medication, dosage, and intervention advice. "
-            "Reference NICE/RCOG guidelines specifically. "
+            "Use relevant verified maternity guidance when available. "
             "Never recommend stopping or starting prescription medication without explicit NICE guidance. "
             "Include only obstetric warning signs connected to the presentation and state a proportionate care route."
         )
-        if role_config.role_key not in ("midwife", "doctor"):
-            decision.escalation_banner = build_escalation_banner(
-                "Pregnancy-related question -- always verify medication safety with your midwife or GP.",
-                role_config.role_key,
+        if role_config.role_key in ("patient", "caregiver") and not decision.escalation_banner:
+            decision.escalation_banner = (
+                "> **Pregnancy-related question:** Check with your midwife or prescribing "
+                "clinician before changing any medicines.\n\n"
             )
 
     def _gate_paediatric(

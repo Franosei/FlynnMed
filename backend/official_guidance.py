@@ -1,7 +1,7 @@
 import html
 import re
 from hashlib import sha256
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic, time
@@ -13,6 +13,42 @@ import requests
 
 from backend.product_config import PRODUCT_NAME
 from backend.public_medicine_cache import PublicMedicineCache, is_nhs_medicine_page
+
+
+_DIRECT_GUIDANCE = (
+    (
+        re.compile(r"\bsore throats?\b|\bpharyngitis\b", re.IGNORECASE),
+        "https://www.nhs.uk/symptoms/sore-throat/",
+        "Sore throat",
+        "NHS",
+        "UK",
+        "sore throat caused viruses bacteria antibiotics difficulty swallow breathing urgent fever dehydration diabetes",
+    ),
+    (
+        re.compile(r"\bmigraines?\b", re.IGNORECASE),
+        "https://www.nhs.uk/conditions/migraine/",
+        "Migraine",
+        "NHS",
+        "UK",
+        "migraine triggers diary sleep tiredness stress frequency review urgent",
+    ),
+    (
+        re.compile(r"\ban(?:a)?emias?\b", re.IGNORECASE),
+        "https://www.who.int/news-room/fact-sheets/detail/anaemia",
+        "Anaemia",
+        "WHO",
+        "International",
+        "anaemia causes iron folate pregnancy blood loss inheritance infections vitamin deficiency",
+    ),
+    (
+        re.compile(r"(?=.*\b(?:pregnan\w*|antenatal|maternal)\b)(?=.*\b(?:an(?:a)?emia|iron deficiency)\b)", re.IGNORECASE),
+        "https://b-s-h.org.uk/guidelines/guidelines/uk-guidelines-on-the-management-of-iron-deficiency-in-pregnancy",
+        "UK guidelines on the management of iron deficiency in pregnancy",
+        "British Society for Haematology",
+        "UK",
+        "pregnancy iron deficiency anaemia ferritin guideline",
+    ),
+)
 
 
 class OfficialGuidanceEngine:
@@ -53,6 +89,7 @@ class OfficialGuidanceEngine:
         preferred_sources: List[str] | None = None,
         *,
         refresh: bool = False,
+        deadline: float | None = None,
     ) -> List[Dict]:
         normalized_queries = self._normalize_queries(queries)
         if not normalized_queries:
@@ -71,28 +108,89 @@ class OfficialGuidanceEngine:
             self._search_myhealthfinder,
             self._search_va_dod,
         )
-        futures = []
-        with ThreadPoolExecutor(
-            max_workers=min(12, max(2, len(normalized_queries) * len(search_methods)))
-        ) as executor:
-            for query in normalized_queries:
-                for search_method in search_methods:
-                    futures.append(
-                        executor.submit(search_method, query, per_source_limit)
-                    )
+        executor = ThreadPoolExecutor(
+            max_workers=min(12, len(normalized_queries) * len(search_methods))
+        )
+        try:
+            futures = [
+                executor.submit(search_method, query, per_source_limit)
+                for query in normalized_queries
+                for search_method in search_methods
+            ]
 
-        collected = []
-        for future in futures:
-            try:
-                collected.extend(future.result())
-            except Exception as exc:
-                print(f"OfficialGuidanceEngine search fallback: {exc}")
+            completed, _ = wait(
+                futures, timeout=None if deadline is None else max(0, deadline - monotonic() - 0.7)
+            )
+            collected = []
+            for future in futures:
+                if future not in completed:
+                    continue
+                try:
+                    collected.extend(future.result())
+                except Exception as exc:
+                    print(f"OfficialGuidanceEngine search fallback: {type(exc).__name__}")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
         preferred_ranked = self._apply_preferred_sources(collected, preferred_sources)
         deduped = self._dedupe_and_number(preferred_ranked)
-        enriched = self._enrich_with_page_content(deduped, refresh=refresh)
-        self.search_cache[cache_key] = [dict(source) for source in enriched]
+        enriched = self._enrich_with_page_content(deduped, refresh=refresh, deadline=deadline)
+        if enriched and len(completed) == len(futures):
+            self.search_cache[cache_key] = [dict(source) for source in enriched]
         return enriched
+
+    def prefetch_direct_guidance(self, question: str) -> list[Future]:
+        # Only the fixed publisher URLs leave the process. The question is used
+        # locally for routing and source metadata.
+        jobs = [entry[1:] for entry in _DIRECT_GUIDANCE if entry[0].search(question)]
+        if not jobs:
+            return []
+        executor = ThreadPoolExecutor(max_workers=len(jobs))
+        try:
+            return [executor.submit(self._fetch_direct_guidance, question, *job) for job in jobs]
+        finally:
+            executor.shutdown(wait=False)
+
+    def _fetch_direct_guidance(
+        self, query: str, url: str, title: str, authority: str, jurisdiction: str, focus: str
+    ) -> List[Dict]:
+        response = requests.get(url, headers={"User-Agent": self.USER_AGENT}, timeout=5)
+        response.raise_for_status()
+        publisher = urlparse(url)
+        final = urlparse(response.url)
+        if final.scheme != "https" or final.hostname != publisher.hostname:
+            return []
+        main = re.search(r"<main\b[^>]*>(.*?)</main>", response.text, re.IGNORECASE | re.DOTALL)
+        content = main.group(1) if main else response.text
+        # Preserve action headings and their symptom lists together so an excerpt
+        # carries both the warning signs and the publisher's matching care route.
+        paragraphs = self._page_paragraphs(content, min_length=40)
+        if authority == "NHS":
+            for section in re.split(r"(?=<h[2-4]\b)", content, flags=re.IGNORECASE):
+                heading = re.match(r"<h[2-4]\b[^>]*>(.*?)</h[2-4]>", section, re.IGNORECASE | re.DOTALL)
+                label = self._clean_html(heading[1]) if heading else ""
+                if label.lower().startswith(("urgent advice", "immediate action required")):
+                    signs = self._page_paragraphs(section, min_length=1)
+                    if signs:
+                        paragraphs.append(f"{label} {' '.join(signs)}")
+        detail = self._select_relevant_paragraphs(paragraphs, focus, max_paragraphs=6)
+        if not detail:
+            return []
+        return [{
+            "title": title,
+            "journal": authority,
+            "section": "Publisher guidance",
+            "url": url,
+            "query": query,
+            "snippet": detail[:400],
+            "detail_snippet": detail,
+            "provider": authority.lower(),
+            "authority": authority,
+            "jurisdiction": jurisdiction,
+            "source_type": "official_guidance",
+            "retrieved_at": datetime.now(timezone.utc).isoformat(),
+            "licence_status": "source_terms",
+        }]
 
     def search_medicine(
         self,
@@ -707,18 +805,36 @@ class OfficialGuidanceEngine:
         except (OSError, OverflowError, ValueError):
             return ""
 
-    def _enrich_with_page_content(self, sources: List[Dict], *, refresh: bool = False) -> List[Dict]:
+    def _enrich_with_page_content(
+        self, sources: List[Dict], *, refresh: bool = False, deadline: float | None = None
+    ) -> List[Dict]:
         if not sources:
             return []
 
-        with ThreadPoolExecutor(max_workers=min(6, len(sources))) as executor:
-            futures = [executor.submit(self._fetch_page_excerpt, source, refresh=refresh) for source in sources]
+        executor = ThreadPoolExecutor(max_workers=min(6, len(sources)))
+        try:
+            futures = {
+                index: executor.submit(self._fetch_page_excerpt, source, refresh=refresh)
+                for index, source in enumerate(sources)
+                if not source.get("detail_snippet")
+            }
+            completed, _ = wait(
+                futures.values(), timeout=None if deadline is None else max(0, deadline - monotonic())
+            )
             enriched = []
-            for future in futures:
+            for index, source in enumerate(sources):
+                future = futures.get(index)
+                if future is None:
+                    enriched.append(dict(source))
+                    continue
+                if future not in completed:
+                    continue
                 try:
                     enriched.append(future.result())
                 except Exception as exc:
-                    print(f"OfficialGuidanceEngine page enrichment fallback: {exc}")
+                    print(f"OfficialGuidanceEngine page enrichment fallback: {type(exc).__name__}")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
         return enriched
 
     def _fetch_page_excerpt(self, source: Dict, *, refresh: bool = False) -> Dict:

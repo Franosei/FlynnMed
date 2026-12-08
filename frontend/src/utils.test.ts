@@ -6,6 +6,7 @@ import {
   buildTimelineEvents,
   buildTrendInsights,
   clean,
+  displayChatFailure,
   firstNumber,
   formatDate,
   formatTimestamp,
@@ -41,6 +42,21 @@ function emptySnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
     ...overrides
   };
 }
+
+describe("displayChatFailure", () => {
+  it("shows a short failure message for infrastructure errors in stored replies and streams", () => {
+    const archived = "## Response unavailable\nI ran into an issue while building the answer: `Error code: 401 - technical details`.";
+    expect(displayChatFailure(archived)).not.toContain("technical details");
+    expect(displayChatFailure("Failed to start the answer pipeline: technical details")).not.toContain("technical details");
+  });
+
+  it("preserves clinical text and actionable attachment errors", () => {
+    const advice = "## Response unavailable\nThere is not enough information about this symptom.";
+    const upload = "Upload a PDF document.";
+    expect(displayChatFailure(advice)).toBe(advice);
+    expect(displayChatFailure(upload)).toBe(upload);
+  });
+});
 
 describe("clean", () => {
   it("trims strings and falls back on empty input", () => {

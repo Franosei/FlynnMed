@@ -88,9 +88,8 @@ def load_patient_data_bundle(db: Session, patient: Patient) -> Dict:
     Returns a dict matching exactly what _prepare_answer_bundle's
     target_patient_data expects (user_profile, medications, symptom_logs,
     triage_summaries, allergies, conditions, vitals, document_summaries,
-    longitudinal_memory_base), plus care_plans/clinical_notes -- extra keys
-    _prepare_answer_bundle doesn't read (harmless) but that
-    generate_previsit_chart_summary uses for a fuller chart-review draft.
+    longitudinal_memory_base, care_plans and clinical_notes). The same bundle
+    also supports pre-visit chart review.
     Ordering mirrors SqlUserStore's own get_* methods for behavioral
     fidelity, including SqlUserStore.get_vitals' default limit=50
     (symptom_logs/triage_summaries are fetched unlimited, matching how

@@ -207,3 +207,15 @@ def test_explicit_pregnancy_medication_question_is_a_safe_fallback_trigger():
     )
 
     assert "pregnancy_safety" in {gate.gate_name for gate in decision.gates_applied}
+
+
+def test_general_clinician_pregnancy_question_does_not_trigger_urgent_banner():
+    decision = PolicyEngine().gate(
+        intent=IntentClassification(intent_category="maternity", vulnerable_flags=["pregnancy"]),
+        role_config=RoleRouter().resolve("nurse"),
+        question="What are the main causes of anemia in pregnancy?",
+    )
+
+    assert "pregnancy_safety" in {gate.gate_name for gate in decision.gates_applied}
+    assert decision.action == "allow"
+    assert not decision.escalation_banner

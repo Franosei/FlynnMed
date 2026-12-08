@@ -5,6 +5,17 @@ export function clean(value: unknown, fallback = ""): string {
   return text || fallback;
 }
 
+export function displayChatFailure(text: string): string {
+  const storedFailure = /^## (Response unavailable|Document Analysis Unavailable|Image Analysis Unavailable)\r?\n\s*I ran into an issue while\b/i.exec(text);
+  if (storedFailure) {
+    return `## ${storedFailure[1]}\n\nFlynnMed couldn’t complete this request. Please try again.`;
+  }
+  if (/^(?:Failed to start the (?:answer|document|image) pipeline:|Error code:\s*[45]\d{2}\b|Traceback \(most recent call last\))/i.test(text)) {
+    return "FlynnMed couldn’t complete this request. Please try again.";
+  }
+  return text;
+}
+
 export function isClinicianRole(role: string | undefined): boolean {
   const normalized = (role ?? "").toLowerCase().trim();
   return [

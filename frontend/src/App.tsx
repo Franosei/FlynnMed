@@ -4,6 +4,7 @@ import ReactMarkdown from "react-markdown";
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   BadgePlus,
   CalendarClock,
   CheckCircle2,
@@ -99,6 +100,7 @@ import {
   buildTimelineEvents,
   buildTrendInsights,
   clean,
+  displayChatFailure,
   formatDate,
   formatTimestamp,
   getChatExperience,
@@ -269,6 +271,7 @@ function App() {
       <AuthScreen
         config={config}
         onSuccess={handleAuth}
+        onSignOut={signOut}
         pendingProfile={pendingProfile}
         onVerified={(verifiedSnapshot) => { setSnapshot(verifiedSnapshot); setPendingProfile(null); }}
         themePreference={themePreference}
@@ -328,6 +331,34 @@ function Req() {
   return <span className="req" aria-label="required">*</span>;
 }
 
+function FlynnMedMark({ size = 22 }: { size?: number }) {
+  return <span className="flynnmed-mark" aria-hidden="true"><Activity size={size} strokeWidth={1.75} /></span>;
+}
+
+function AccessRail({ name }: { name: string }) {
+  return (
+    <aside className="access-rail" aria-label="About the FlynnMed portal">
+      <div className="portal-brand">
+        <FlynnMedMark />
+        <div><strong>{name}</strong><span>Health portal</span></div>
+      </div>
+      <div className="access-rail-content">
+        <h2>Continuity<br />of care.</h2>
+        <dl className="portal-roles">
+          <div>
+            <HeartPulse size={21} aria-hidden="true" />
+            <div><dt>Patients and caregivers</dt><dd>Review your health record, care plan and messages.</dd></div>
+          </div>
+          <div>
+            <Stethoscope size={21} aria-hidden="true" />
+            <div><dt>Care teams</dt><dd>Review consented records, evidence and follow-up work.</dd></div>
+          </div>
+        </dl>
+      </div>
+    </aside>
+  );
+}
+
 function ThemeControl({
   value,
   onChange,
@@ -370,6 +401,7 @@ function ThemeControl({
 function AuthScreen({
   config,
   onSuccess,
+  onSignOut,
   pendingProfile,
   onVerified,
   themePreference,
@@ -377,6 +409,7 @@ function AuthScreen({
 }: {
   config: ProductConfig;
   onSuccess: (response: AuthResponse) => void;
+  onSignOut: () => void;
   pendingProfile: Profile | null;
   onVerified: (snapshot: Snapshot) => void;
   themePreference: ThemePreference;
@@ -402,6 +435,7 @@ function AuthScreen({
     accept_privacy: false
   });
   const [verificationCode, setVerificationCode] = useState("");
+  const [verificationDelivery, setVerificationDelivery] = useState<AuthResponse["verification_delivery"]>();
 
   const terms = config.role_terms[role] ?? config.role_terms[config.role_options[0]];
   const isClinician = !isPatientRole(role);
@@ -450,7 +484,9 @@ function AuthScreen({
     setBusy(true);
     setError("");
     try {
-      onSuccess(await signup({ ...signupForm, role }) as AuthResponse);
+      const response = await signup({ ...signupForm, role });
+      setVerificationDelivery(response.verification_delivery);
+      onSuccess(response);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Account creation failed.");
     } finally {
@@ -476,48 +512,75 @@ function AuthScreen({
     }
   }
 
+  async function resendCode() {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await resendVerification();
+      if (result.sent) {
+        setVerificationDelivery("sent");
+        setVerificationCode("");
+      } else if (result.already_verified) {
+        setVerificationDelivery(undefined);
+        setError("This email is already verified. Refresh the page to open your account.");
+      }
+    } catch (caught) {
+      setVerificationDelivery("failed");
+      setError(caught instanceof Error ? caught.message : "Could not resend code.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (pendingProfile) {
     return (
-      <main className="auth-page">
+      <main className="auth-page auth-page--verify">
+        <AccessRail name={config.product_name} />
+        <div className="auth-theme-control">
+          <ThemeControl value={themePreference} onChange={setThemePreference} />
+        </div>
         <section className="auth-panel" aria-label="Email verification">
-          <img src="/logo.png" alt={config.product_name} className="auth-panel-logo" />
-          <h2>Verify your email</h2>
-          <p>Enter the 6-digit code sent to {pendingProfile.email || "your email address"}.</p>
-          {error && <div className="notice error">{error}</div>}
+          <div className="portal-form-heading">
+            <span className="portal-form-icon"><ShieldCheck size={23} aria-hidden="true" /></span>
+            <h1>Verify your email</h1>
+          </div>
+          <p aria-live="polite">
+            {verificationDelivery === "failed"
+              ? "Your account was created, but FlynnMed couldn't send the verification email. You can try Resend code."
+              : verificationDelivery === "sent"
+                ? `FlynnMed sent a 6-digit code to ${pendingProfile.email || "your email address"}.`
+                : "Enter the 6-digit code from your email, or select Resend code to request a new one."}
+          </p>
+          {error && <div className="notice error" role="alert">{error}</div>}
           <form onSubmit={submitVerification} className="stack">
-            <label>Verification code <Req />
+            <label><span>Verification code <Req /></span>
               <input value={verificationCode} onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" />
             </label>
             <button className="primary full" disabled={busy} type="submit">{busy ? "Verifying..." : "Verify email"}</button>
-            <button type="button" disabled={busy} onClick={() => { setError(""); void resendVerification().catch((caught) => setError(caught instanceof Error ? caught.message : "Could not resend code.")); }}>Resend code</button>
+            <button type="button" disabled={busy} onClick={() => { void resendCode(); }}>Resend code</button>
           </form>
+          <div className="portal-form-footer">
+            <button className="link-btn" type="button" disabled={busy} onClick={onSignOut}>Back to sign in</button>
+          </div>
         </section>
       </main>
     );
   }
 
   return (
-    <main className="auth-page">
+    <main className={`auth-page${mode === "Create account" ? " auth-page--register" : ""}`}>
+      <AccessRail name={config.product_name} />
       <div className="auth-theme-control">
         <ThemeControl value={themePreference} onChange={setThemePreference} />
       </div>
-      <section className="auth-intro">
-        <div className="eyebrow">Secure health workspace</div>
-        <h1>{config.product_name}</h1>
-        <p>{config.product_tagline}</p>
-        <ul className="auth-highlights">
-          <li><ShieldCheck size={18} /> Secure, role-aware sign-in</li>
-          <li><ClipboardList size={18} /> Terms tailored to your account role</li>
-          <li><HeartPulse size={18} /> Conversation history saved across visits</li>
-          <li><Sparkles size={18} /> Evidence-based support, every time</li>
-        </ul>
-      </section>
-
       <section className="auth-panel" aria-label="Account access">
-        <img src="/logo.png" alt={config.product_name} className="auth-panel-logo" />
-        <div className="segmented">
+        <div className="portal-form-heading">
+          <span className="portal-form-icon"><ShieldCheck size={23} aria-hidden="true" /></span>
+          <h1>{mode === "Sign in" ? "Sign in to FlynnMed" : "Create your account"}</h1>
+        </div>
+        <div className="segmented portal-switch" role="group" aria-label="Account access mode">
           {(["Sign in", "Create account"] as const).map((item) => (
-            <button key={item} className={mode === item ? "active" : ""} onClick={() => { setMode(item); setError(""); }} type="button">
+            <button key={item} className={mode === item ? "active" : ""} aria-pressed={mode === item} onClick={() => { setMode(item); setError(""); }} type="button">
               {item}
             </button>
           ))}
@@ -528,34 +591,31 @@ function AuthScreen({
         {mode === "Sign in" ? (
           <form onSubmit={submitLogin} className="stack">
             <label>
-              Email or username <Req />
+              <span>Email or username <Req /></span>
               <input
                 value={loginForm.identifier}
                 onChange={(event) => setLoginForm({ ...loginForm, identifier: event.target.value })}
                 autoComplete="username"
-                placeholder="your@email.com or username"
               />
             </label>
             <label>
-              Password <Req />
+              <span>Password <Req /></span>
               <input
                 type="password"
                 value={loginForm.password}
                 onChange={(event) => setLoginForm({ ...loginForm, password: event.target.value })}
                 autoComplete="current-password"
-                placeholder="Min. 8 characters"
               />
             </label>
-            <button className="primary full" disabled={busy} type="submit">
-              <ShieldCheck size={18} />
+            <button className="primary full portal-submit" disabled={busy} type="submit">
               {busy ? "Signing in..." : "Sign in"}
+              <ArrowRight size={18} aria-hidden="true" />
             </button>
-            <p className="field-hint center">Not case-sensitive. Support: {config.support_email}</p>
           </form>
         ) : (
           <form onSubmit={submitSignup} className="stack">
             <label>
-              Account role <Req />
+              <span>Account role <Req /></span>
               <select value={role} onChange={(event) => setRole(event.target.value)}>
                 {config.role_options.map((option) => (
                   <option key={option}>{option}</option>
@@ -574,7 +634,7 @@ function AuthScreen({
             <p className="field-hint"><Req /> Required fields</p>
             <div className="form-grid">
               <label>
-                Full name <Req />
+                <span>Full name <Req /></span>
                 <input
                   value={signupForm.full_name}
                   onChange={(event) => setSignupForm({ ...signupForm, full_name: event.target.value })}
@@ -583,7 +643,7 @@ function AuthScreen({
                 />
               </label>
               <label>
-                Email address <Req />
+                <span>Email address <Req /></span>
                 <input
                   type="email"
                   value={signupForm.email}
@@ -593,7 +653,7 @@ function AuthScreen({
                 />
               </label>
               <label>
-                Username <Req />
+                <span>Username <Req /></span>
                 <input
                   value={signupForm.username}
                   onChange={(event) => setSignupForm({ ...signupForm, username: event.target.value })}
@@ -602,7 +662,7 @@ function AuthScreen({
                 />
               </label>
               <label>
-                Organisation {isClinician ? <Req /> : <span className="optional-tag">Optional</span>}
+                <span>Organisation {isClinician ? <Req /> : <span className="optional-tag">Optional</span>}</span>
                 <input
                   value={signupForm.organization}
                   onChange={(event) => setSignupForm({ ...signupForm, organization: event.target.value })}
@@ -612,17 +672,17 @@ function AuthScreen({
               {isClinician && (
                 <>
                   <label>
-                    Professional registration number <Req />
+                    <span>Professional registration number <Req /></span>
                     <input value={signupForm.professional_registration_number} onChange={(event) => setSignupForm({ ...signupForm, professional_registration_number: event.target.value })} autoComplete="off" />
                   </label>
                   <label>
-                    Registration country <Req />
+                    <span>Registration country <Req /></span>
                     <input value={signupForm.registration_country} onChange={(event) => setSignupForm({ ...signupForm, registration_country: event.target.value })} placeholder="United Kingdom" />
                   </label>
                 </>
               )}
               <label>
-                Date of birth <span className="optional-tag">Optional</span>
+                <span>Date of birth <span className="optional-tag">Optional</span></span>
                 <input
                   type="date"
                   value={signupForm.date_of_birth}
@@ -630,7 +690,7 @@ function AuthScreen({
                 />
               </label>
               <label>
-                Biological sex <span className="optional-tag">Optional</span>
+                <span>Biological sex <span className="optional-tag">Optional</span></span>
                 <select
                   value={signupForm.biological_sex}
                   onChange={(event) => setSignupForm({ ...signupForm, biological_sex: event.target.value })}
@@ -642,7 +702,7 @@ function AuthScreen({
                 </select>
               </label>
               <label>
-                Password <Req />
+                <span>Password <Req /></span>
                 <input
                   type="password"
                   value={signupForm.password}
@@ -652,7 +712,7 @@ function AuthScreen({
                 />
               </label>
               <label>
-                Confirm password <Req />
+                <span>Confirm password <Req /></span>
                 <input
                   type="password"
                   value={signupForm.confirm_password}
@@ -685,6 +745,10 @@ function AuthScreen({
             <p className="field-hint center">A verification code will be emailed to you.</p>
           </form>
         )}
+        <div className="portal-form-footer">
+          <span>Help with your account</span>
+          <a href={`mailto:${config.support_email}`}>{config.support_email}</a>
+        </div>
       </section>
     </main>
   );
@@ -716,9 +780,9 @@ function Shell({
     : isClinicianRole(role);
   const nav: Array<{ id: View; label: string; short: string; icon: LucideIcon; section?: string }> = clinician
     ? [
-        { id: "workspace", label: "Clinical Home", short: "Home", icon: Home },
-        { id: "patients", label: "My Patients", short: "Patients", icon: Users },
-        { id: "chat", label: "Clinical Chat", short: "Chat", icon: MessageSquare }
+        { id: "workspace", label: "Clinical overview", short: "Overview", icon: Home, section: "Care delivery" },
+        { id: "patients", label: "My patients", short: "Patients", icon: Users, section: "Care delivery" },
+        { id: "chat", label: "Evidence review", short: "Evidence", icon: MessageSquare, section: "Clinical support" }
       ]
     : [
         { id: "workspace", label: "Home", short: "Home", icon: Home, section: "Today" },
@@ -729,25 +793,28 @@ function Shell({
         { id: "trials", label: "Find Clinical Trials", short: "Trials", icon: FlaskConical, section: "My Health" }
       ];
   const name = clean(snapshot.profile.display_name, snapshot.user);
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((word) => word[0]).join("").toUpperCase();
+  const pageTitle = nav.find((item) => item.id === view)?.label ?? "Clinician access";
 
   return (
-    <div className={`app-shell${sidebarOpen ? "" : " sidebar-collapsed"}`}>
+    <div className={`app-shell ${clinician ? "clinician-shell" : "patient-shell"}${sidebarOpen ? "" : " sidebar-collapsed"}`}>
+      <a href="#workspace-main" className="skip-workspace">Skip to main content</a>
       <aside className="sidebar">
         <div className="brand-block">
-          <img src="/assistant.png" alt="" />
+          <FlynnMedMark />
           <div>
             <strong>{snapshot.product.name}</strong>
-            <span>{clean(snapshot.profile.clinical_role || snapshot.profile.role, "Patient / Individual")}</span>
+            <span>{clinician ? "Clinical portal" : "Patient portal"}</span>
           </div>
         </div>
-        <nav>
+        <nav aria-label="Workspace navigation">
           {nav.map((item, index) => {
             const Icon = item.icon;
             const showSectionLabel = item.section && item.section !== nav[index - 1]?.section;
             return (
               <div key={item.id}>
                 {showSectionLabel && <span className="nav-section-label">{item.section}</span>}
-                <button className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}>
+                <button className={view === item.id ? "active" : ""} onClick={() => setView(item.id)} aria-current={view === item.id ? "page" : undefined}>
                   <Icon size={19} />
                   {item.label}
                 </button>
@@ -773,7 +840,7 @@ function Shell({
         </div>
       </aside>
 
-      <main className="main-area">
+      <main className="main-area" id="workspace-main" tabIndex={-1}>
         <header className="topbar">
           <div className="topbar-left">
             {!sidebarOpen && (
@@ -782,12 +849,16 @@ function Shell({
               </button>
             )}
             <div className="topbar-title">
-              <span className="eyebrow">FlynnMed</span>
-              <h1>{name}</h1>
+              <span className="topbar-context">{clinician ? "Clinical workspace" : "My health record"}</span>
+              <h1>{pageTitle}</h1>
             </div>
           </div>
           <div className="topbar-actions">
             <ThemeControl value={themePreference} onChange={setThemePreference} />
+            <div className="account-context" title={name}>
+              <span className="account-initials" aria-hidden="true">{initials || "FM"}</span>
+              <div><strong>{name}</strong><small>{clean(role, clinician ? "Clinician" : "Patient")}</small></div>
+            </div>
             {!clinician && (
               <button className={`icon-button${view === "access" ? " active" : ""}`} onClick={() => setView("access")} title="Clinician access" aria-label="Clinician access">
                 <UserCheck size={20} />
@@ -833,25 +904,27 @@ function WorkspaceView({
     ["Medications", snapshot.metrics.medications, Pill],
     ["Vitals/labs", snapshot.metrics.vitals, HeartPulse]
   ];
-  const firstName = clean(snapshot.profile.display_name, "").split(" ")[0];
+  const name = clean(snapshot.profile.display_name, snapshot.user);
 
   return (
     <div className="view-stack">
-      <section className="workspace-band">
+      <section className="workspace-band record-banner">
         <div>
-          <span className="eyebrow">Your health, at a glance</span>
-          <h2>{firstName ? `Welcome back, ${firstName}.` : "Welcome back."}</h2>
-          <p>Your safety status, care plan progress and trial matches, all in one place.</p>
+          <span className="eyebrow">Patient record</span>
+          <h2>{name}</h2>
+          <button className="link-btn record-banner-link" type="button" onClick={() => setView("timeline")}>
+            Open health timeline <ArrowRight size={16} aria-hidden="true" />
+          </button>
         </div>
         {snapshot.latest_triage?.next_step && (
-          <div className="triage-strip">
+          <div className="triage-strip" data-urgency={clean(snapshot.latest_triage.urgency_level, "routine").toLowerCase()}>
             <strong>{clean(snapshot.latest_triage.urgency_level, "Routine")}</strong>
             <span>{clean(snapshot.latest_triage.next_step, "Self-care")}</span>
           </div>
         )}
       </section>
 
-      <section className="metric-grid">
+      <section className="metric-grid record-metrics" aria-label="Entries in your health record">
         {metrics.map(([label, value, Icon]) => (
           <div className="metric-card" key={label}>
             <Icon size={20} />
@@ -1196,10 +1269,6 @@ function ClinicianWorkspace({
     dashboard?.clinician.organization || snapshot.profile.organization,
     "Independent practice"
   );
-  const firstName = clean(
-    dashboard?.clinician.display_name || snapshot.profile.display_name,
-    "clinician"
-  ).split(" ")[0];
   const dashboardMetrics: Array<[string, number, LucideIcon, string]> = [
     ["Patients in my care", metrics?.active_patients ?? 0, Users, "patients"],
     ["Needs attention", metrics?.needs_attention ?? 0, AlertTriangle, "attention"],
@@ -1211,11 +1280,11 @@ function ClinicianWorkspace({
 
   return (
     <div className="view-stack clinician-dashboard">
-      <section className="workspace-band clinician-band clinician-home-hero">
+      <section className="workspace-band clinician-band clinician-home-hero record-banner">
         <div>
-          <span className="eyebrow">Care team overview</span>
-          <h2>Welcome back, {firstName}.</h2>
-          <p>Your patients, clinical workload and relevant study matches in one consent-controlled workspace.</p>
+          <span className="eyebrow">Care delivery</span>
+          <h2>Caseload and follow-up</h2>
+          <p>Review active patients, pending consent and work that needs attention.</p>
         </div>
         <div className="clinician-identity-card">
           <div className="clinician-avatar"><Stethoscope size={22} /></div>
@@ -1239,7 +1308,7 @@ function ClinicianWorkspace({
       <section className="clinician-home-grid">
         <article className="surface-card clinician-caseload-card">
           <div className="clinician-section-head">
-            <div><span className="eyebrow">My caseload</span><h3>Patients in my care</h3></div>
+            <div><h3>Patients in my care</h3></div>
             <button className="ghost" onClick={() => setView("patients")}>View all patients</button>
           </div>
           {loading ? (
@@ -1262,7 +1331,7 @@ function ClinicianWorkspace({
         </article>
 
         <aside className="surface-card clinician-brief-card">
-          <div className="clinician-section-head"><div><span className="eyebrow">Today</span><h3>Clinical work queue</h3></div></div>
+          <div className="clinician-section-head"><div><h3>Clinical work queue</h3></div></div>
           <div className="work-queue-list">
             <button onClick={() => setView("patients")}><span className="queue-icon urgent"><AlertTriangle size={18} /></span><span><strong>{metrics?.needs_attention ?? 0} patients</strong><small>Need clinical attention</small></span></button>
             <button onClick={() => setView("patients")}><span className="queue-icon"><ClipboardList size={18} /></span><span><strong>{metrics?.reviews_due ?? 0} reviews</strong><small>Draft summaries or medicines</small></span></button>
@@ -1567,16 +1636,24 @@ function ClinicianPatientsView({
         </div>
       </section>
 
-      <section className="surface-card">
+      <div className="patient-workspace-grid">
+      <section className="surface-card patient-worklist">
         <h3>Approved patients</h3>
         {!active.length && <p className="muted">No patient has approved access yet.</p>}
-        <div className="patient-grid">
+        {!!active.length && (
+          <div className="patient-worklist-labels" aria-hidden="true"><span>Patient / MRN</span><span>Access expires</span></div>
+        )}
+        <div className="patient-worklist-rows">
           {active.map((item) => (
-            <button className="patient-card" key={item.grant_id} onClick={() => openPatient(item.patient_id)} disabled={busy}>
-              <UserCheck size={22} />
-              <strong>{item.patient_name}</strong>
-              <span>{item.patient_id}</span>
-              <small>Access until {formatDate(item.expires_at)}</small>
+            <button className="patient-worklist-row" key={item.grant_id} onClick={() => openPatient(item.patient_id)} disabled={busy}>
+              <span className="patient-worklist-name">
+                <span className="worklist-icon"><UserCheck size={18} aria-hidden="true" /></span>
+                <span><strong>{item.patient_name}</strong><small>{item.patient_id}</small></span>
+              </span>
+              <span className="patient-worklist-expiry">
+                <small><span className="sr-only">Access expires </span>{formatDate(item.expires_at)}</small>
+                <ArrowRight size={17} aria-hidden="true" />
+              </span>
             </button>
           ))}
         </div>
@@ -1600,6 +1677,7 @@ function ClinicianPatientsView({
           <button className="primary" type="submit" disabled={busy}>Send consent request</button>
         </form>
       </section>
+      </div>
 
       {!!pending.length && (
         <section className="surface-card">
@@ -1634,9 +1712,9 @@ function ClinicianPatientChart({
 }) {
   return (
     <div className="view-stack patient-chart">
-      <section className="workspace-band clinician-band">
+      <section className="workspace-band clinician-band record-banner chart-banner">
         <div>
-          <button className="link-btn" onClick={onBack}>← Back to patients</button>
+          <button className="link-btn chart-back" onClick={onBack}>← Back to patients</button>
           <span className="eyebrow">Consented patient record</span>
           <h2>{summary.patient.display_name}</h2>
           <p>
@@ -1648,20 +1726,17 @@ function ClinicianPatientChart({
         <button className="ghost danger-button" onClick={onRevoke} disabled={busy}>Release access</button>
       </section>
 
-      <PrevisitWorkspace
-        patientId={summary.patient.patient_id}
-        initialSummaries={summary.previsit_summaries}
-      />
+      <nav className="chart-section-nav" aria-label="Patient chart sections">
+        <a href="#chart-record">Clinical record</a>
+        <a href="#chart-visit">Visit preparation</a>
+        <a href="#chart-medicines">Medication proposals</a>
+        <a href="#chart-conversation">Conversation history</a>
+      </nav>
 
-      <MedicationProposalWorkspace
-        patientId={summary.patient.patient_id}
-        initialProposals={summary.proposed_medications}
-      />
-
-      <section className="chart-grid">
-        <ClinicalDataList title="Active conditions" items={summary.conditions} primary="name" secondary="status" />
-        <ClinicalDataList title="Current medications" items={summary.medications} primary="name" secondary="dose" />
+      <section className="chart-grid chart-section" id="chart-record" aria-label="Clinical record">
         <ClinicalDataList title="Allergies" items={summary.allergies} primary="name" secondary="reaction" />
+        <ClinicalDataList title="Current medications" items={summary.medications} primary="name" secondary="dose" />
+        <ClinicalDataList title="Conditions and history" items={summary.conditions} primary="name" secondary="status" />
         <ClinicalDataList title="Recent observations" items={summary.vitals} primary="type" secondary="value" suffix="unit" />
         <ClinicalDataList title="Recent symptoms" items={summary.symptoms} primary="symptom" secondary="severity" />
         <ClinicalDataList title="Triage and disposition" items={summary.triage} primary="urgency_level" secondary="next_step" />
@@ -1678,7 +1753,14 @@ function ClinicianPatientChart({
         />
       </section>
 
-      <section className="surface-card">
+      <div className="chart-section" id="chart-visit">
+        <PrevisitWorkspace patientId={summary.patient.patient_id} initialSummaries={summary.previsit_summaries} />
+      </div>
+      <div className="chart-section" id="chart-medicines">
+        <MedicationProposalWorkspace patientId={summary.patient.patient_id} initialProposals={summary.proposed_medications} />
+      </div>
+
+      <section className="surface-card chart-section" id="chart-conversation">
         <h3>Conversation history</h3>
         {!summary.chat_history_authorized ? (
           <p className="muted">The patient did not grant access to conversation history.</p>
@@ -1828,7 +1910,7 @@ function PrevisitWorkspace({
           setChatStatus("");
         }
         if (event.type === "error") {
-          setNotice(event.message);
+          setNotice(displayChatFailure(event.message));
           setChatStreamText("");
           setChatStatus("");
         }
@@ -2374,7 +2456,7 @@ function ChatView({
           setSnapshot(event.snapshot);
         }
         if (event.type === "error") {
-          setNotice(event.message);
+          setNotice(displayChatFailure(event.message));
           if (event.assistant_message) {
             setMessages((current) => [...current, event.assistant_message as Message]);
           }
@@ -2385,7 +2467,7 @@ function ChatView({
 
       await stream;
     } catch (caught) {
-      setNotice(caught instanceof Error ? caught.message : "Message failed.");
+      setNotice(caught instanceof Error ? displayChatFailure(caught.message) : "Message failed.");
     } finally {
       setBusy(false);
       setStatus("");
@@ -2451,12 +2533,10 @@ function ChatView({
       <section className="chat-panel">
         <div className="chat-head">
           <div className="chat-head-title">
-            <img src="/assistant.png" alt="" className="chat-head-avatar" />
+            <FlynnMedMark size={19} />
             <div>
-              <strong>FlynnMed</strong>
-              <span className="chat-head-role">
-                {chatExperience.title}{!patientView && role ? ` · ${role}` : ""}
-              </span>
+              <strong>{patientView ? "Care conversation" : "Clinical evidence review"}</strong>
+              <span className="chat-head-role">{patientView ? "Health record and messages" : "General clinical questions"}</span>
             </div>
           </div>
           <div className="chat-head-actions">
@@ -2660,14 +2740,12 @@ function MessageBubble({
 
   return (
     <article className={`message ${isUser ? "user-message" : "assistant-message"} ${transient ? "transient" : ""}`}>
-      {!isUser && <img src="/assistant.png" alt="" />}
+      {!isUser && <FlynnMedMark size={16} />}
       <div className="message-body">
-        {!isUser && (
-          <div className="message-meta">
-            <strong>FlynnMed</strong>
-            {message.timestamp && <span>{formatTimestamp(message.timestamp)}</span>}
-          </div>
-        )}
+        <div className="message-meta">
+          <strong>{isUser ? "You" : "FlynnMed"}</strong>
+          {message.timestamp && <span>{formatTimestamp(message.timestamp)}</span>}
+        </div>
         {isUser && (uploadedImageSrc || metadata.uploaded_image_name) && (
           <figure className="uploaded-image-block">
             {uploadedImageSrc && <img src={uploadedImageSrc} alt="" />}
@@ -2681,7 +2759,7 @@ function MessageBubble({
           </div>
         )}
         <div className="markdown">
-          <ReactMarkdown>{message.content}</ReactMarkdown>
+          <ReactMarkdown>{isUser ? message.content : displayChatFailure(message.content)}</ReactMarkdown>
         </div>
         {imageSrc && (
           <figure className="media-block">
@@ -4101,9 +4179,8 @@ function TimelineView({ snapshot }: { snapshot: Snapshot }) {
     <div className="view-stack">
       <section className="workspace-band">
         <div>
-          <span className="eyebrow">Health timeline</span>
-          <h2>Saved context and trends.</h2>
-          <p>Review the account record separately from the chat thread.</p>
+          <h2>Health record and timeline</h2>
+          <p>Review saved conditions, medicines and readings, or follow changes over time.</p>
         </div>
       </section>
 

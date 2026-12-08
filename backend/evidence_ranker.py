@@ -599,6 +599,8 @@ class EvidenceRanker:
             # this host currently fail verification, so any source from
             # it reflects a failed fetch, not verified content.
             "fda.gov",
+            "who.int",
+            "b-s-h.org.uk",
         )
         return any(hostname == host or hostname.endswith(f".{host}") for host in trusted_hosts)
 

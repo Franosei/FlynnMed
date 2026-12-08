@@ -6,6 +6,7 @@ import pytest
 from backend.api import database_configuration_error
 from backend.api import relational_database_error
 from backend.config import DatabaseConfigurationError, database_url, psycopg_database_url
+from backend.email_service import send_verification_email, validate_email_configuration
 from sqlalchemy.exc import SQLAlchemyError
 
 
@@ -53,3 +54,19 @@ def test_relational_database_error_explains_missing_migrations():
     assert response.status_code == 503
     assert "database is not ready" in payload["detail"]
     assert "migrations" in payload["detail"]
+
+
+def test_verification_smtp_defaults_to_starttls_port_when_blank(monkeypatch):
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("SMTP_PORT", "")
+    monkeypatch.setenv("SMTP_USER", "sender@example.invalid")
+    monkeypatch.setenv("SMTP_PASSWORD", "test-only-password")
+    validate_email_configuration()
+
+    def timeout(*args, **kwargs):
+        assert args[1] == 587
+        raise TimeoutError
+
+    monkeypatch.setattr("backend.email_service.smtplib.SMTP", timeout)
+    with pytest.raises(ValueError, match="Could not connect to the email server"):
+        send_verification_email("receiver@example.invalid", "Test Account", "123456")

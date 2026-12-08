@@ -34,7 +34,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from functools import partial
 from time import monotonic
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
@@ -296,6 +297,7 @@ class AgenticRetrievalLoop:
         retrieval_deadline: Optional[float] = None,
         medicine_topic: str = "",
         allow_cached_medicine_fallback: bool = False,
+        direct_guidance_futures: Optional[List[Future]] = None,
     ) -> Dict:
         """
         Run the agentic retrieval loop.
@@ -451,6 +453,11 @@ class AgenticRetrievalLoop:
         live_deadline = retrieval_deadline
         if matched_sources and retrieval_deadline is not None:
             live_deadline = min(retrieval_deadline, monotonic() + 2.5)
+        if live_deadline is not None:
+            mandatory_tools = (
+                ("search_nhs_guidance", partial(self._search_nhs, deadline=live_deadline - 0.15)),
+                ("search_pubmed", self._search_pubmed),
+            )
         executor = ThreadPoolExecutor(max_workers=4 if exact_medicine else 3)
         try:
             search_futures = {
@@ -470,10 +477,39 @@ class AgenticRetrievalLoop:
                 if exact_medicine
                 else None
             )
+            direct_guidance_futures = direct_guidance_futures or []
+            direct_guidance_ready = False
+            baseline_deadline = live_deadline
+            if direct_guidance_futures and not exact_medicine and live_deadline is not None and not re.search(
+                r"\b(?:research|studies|study|trials?|pubmed|meta-analysis|systematic review|"
+                r"compare|versus|latest|recent|guidelines?|NICE|RCOG|ACOG|CDC|FDA)\b",
+                question, re.IGNORECASE,
+            ):
+                direct_completed, direct_pending = wait(
+                    direct_guidance_futures, timeout=max(0, live_deadline - monotonic())
+                )
+                direct_guidance_ready = not direct_pending and all(
+                    future.exception() is None and future.result() for future in direct_completed
+                )
+                if direct_guidance_ready:
+                    baseline_deadline = min(live_deadline, monotonic() + 0.2)
             completed, _ = wait(
-                [*search_futures, expansion_future] + ([medicine_future] if medicine_future else []),
-                timeout=None if live_deadline is None else max(0, live_deadline - monotonic()),
+                [*search_futures, *direct_guidance_futures, expansion_future]
+                + ([medicine_future] if medicine_future else []),
+                timeout=None if baseline_deadline is None else max(0, baseline_deadline - monotonic()),
             )
+
+            for future in direct_guidance_futures:
+                if future not in completed:
+                    continue
+                try:
+                    direct_sources = future.result()
+                except Exception as exc:
+                    logger.warning("Direct publisher lookup failed error_type=%s", type(exc).__name__)
+                    continue
+                if direct_sources:
+                    collected_sources.extend(direct_sources)
+                    tool_calls_made.append({"tool": "search_nhs_guidance", "iteration": 0, "mandatory": True})
 
             for future in search_futures:
                 if future not in completed:
@@ -610,12 +646,19 @@ class AgenticRetrievalLoop:
                 and best_variant.strip().lower() != question.strip().lower()
                 and (retrieval_deadline is None or monotonic() < retrieval_deadline)
             ):
-                with ThreadPoolExecutor(max_workers=2) as executor:
+                variant_executor = ThreadPoolExecutor(max_workers=2)
+                try:
                     variant_futures = {
-                        executor.submit(search_fn, best_variant): tool_name
+                        variant_executor.submit(search_fn, best_variant): tool_name
                         for tool_name, search_fn in mandatory_tools
                     }
+                    variant_completed, _ = wait(
+                        variant_futures,
+                        timeout=None if retrieval_deadline is None else max(0, retrieval_deadline - monotonic()),
+                    )
                     for future in variant_futures:
+                        if future not in variant_completed:
+                            continue
                         tool_name = variant_futures[future]
                         try:
                             result = future.result()
@@ -643,6 +686,8 @@ class AgenticRetrievalLoop:
                                 "variant": True,
                             }
                         )
+                finally:
+                    variant_executor.shutdown(wait=False, cancel_futures=True)
 
             if hyde_passage:
                 messages.append(
@@ -659,7 +704,7 @@ class AgenticRetrievalLoop:
                 )
 
         for iteration in range(max_iterations):
-            if retrieval_deadline is not None and monotonic() >= retrieval_deadline:
+            if direct_guidance_ready or (retrieval_deadline is not None and monotonic() >= retrieval_deadline):
                 break
             try:
                 response = self.llm.client.chat.completions.create(
@@ -776,10 +821,12 @@ class AgenticRetrievalLoop:
             )
             return {"summary": f"{name} is temporarily unavailable.", "sources": []}
 
-    def _search_nhs(self, query: str) -> Dict:
+    def _search_nhs(self, query: str, *, deadline: float | None = None) -> Dict:
         if not query:
             return {"summary": "No query provided.", "sources": []}
-        sources = self.official_guidance.search([query], 1, refresh=True)
+        sources = self.official_guidance.search(
+            [query], 1, refresh=True, **({"deadline": deadline} if deadline is not None else {})
+        )
         return {
             "sources": sources,
             "summary": f"Found {len(sources)} official guidance sources for '{query}'.",
@@ -1167,6 +1214,37 @@ class ClinicalOrchestrator:
                 question, normalized_user, safe_msg, category, details, role_config
             )
 
+        starter = re.sub(r"[.!?]+$", "", question.strip().casefold().replace("’", "'"))
+        intake_prompts = {
+            "talk through a clinical presentation with me": (
+                "What is the presenting concern and when did it start? Share the age range, "
+                "any key findings or observations you already have, and the decision you’re working through. "
+                "Leave out identifying details."
+            ),
+            "help me compare management options and the evidence": (
+                "Which condition and management options are you comparing? "
+                "Tell me the patient group and the outcome that matters most."
+            ),
+            "let's review a guideline or patient-safety question": (
+                "What is the guideline or patient-safety decision you want to review? "
+                "Include the setting or jurisdiction if it affects the recommendation."
+            ),
+            "i have a symptom i'd like to talk through": "What symptom are you noticing, and when did it start?",
+            "i'm caring for someone and want to talk through their symptoms": (
+                "What symptoms are you noticing in the person you care for, and when did they start?"
+            ),
+        }
+        if starter in intake_prompts:
+            return self._build_clarification_bundle(
+                question,
+                normalized_user,
+                role_config,
+                IntentClassification(
+                    ambiguity_clarifying_question=intake_prompts[starter],
+                ),
+                intake=True,
+            )
+
         if task_mode.is_transformation:
             return self._build_transformation_bundle(
                 question=question,
@@ -1197,6 +1275,8 @@ class ClinicalOrchestrator:
         graph_hints: List[str] = (
             list(context_graph.search_hints) if context_graph else []
         )
+        prefetch_direct = getattr(self.official_guidance, "prefetch_direct_guidance", None)
+        direct_guidance_futures = prefetch_direct(question) if prefetch_direct else []
 
         try:
             intent = self.intent_classifier.classify(
@@ -1523,6 +1603,7 @@ class ClinicalOrchestrator:
                 current_location=current_location,
                 selected_skills=selected_skills,
                 retrieval_deadline=retrieval_deadline,
+                direct_guidance_futures=direct_guidance_futures,
                 medicine_topic=medicine_topic,
                 allow_cached_medicine_fallback=(
                     intent.risk_level == "routine"
@@ -2019,6 +2100,8 @@ class ClinicalOrchestrator:
         normalized_user: Optional[str],
         role_config: RoleConfig,
         intent: IntentClassification,
+        *,
+        intake: bool = False,
     ) -> Dict:
         answer = f"## Quick Question\n{intent.ambiguity_clarifying_question}"
         return {
@@ -2035,7 +2118,7 @@ class ClinicalOrchestrator:
                     "question": question,
                     "answer_preview": answer[:280],
                     "sources": [],
-                    "retrieval_mode": "clarification_requested",
+                    "retrieval_mode": "case_intake" if intake else "clarification_requested",
                     "role_key": role_config.role_key,
                     "intent_category": intent.intent_category,
                     "risk_level": intent.risk_level,
@@ -2288,6 +2371,10 @@ class ClinicalOrchestrator:
         )
         if relationship_block:
             parts.append(relationship_block)
+
+        chart_history = context_graph.relevant_chart_history() if context_graph else ""
+        if chart_history:
+            parts.append(chart_history)
 
         if personal_context:
             personal_lines = "\n".join(
@@ -2882,9 +2969,9 @@ class ClinicalOrchestrator:
             known_facts.append(
                 "I already have the current medicine list, so you do not need to repeat it."
             )
-        if context_graph and context_graph.edges:
+        if context_graph:
             relationship_context = format_relationships_for_user(
-                context_graph.edges, max_edges=3
+                context_graph.relevant_relationships(), max_edges=3
             )
             if relationship_context:
                 known_facts.append(relationship_context)
@@ -3005,7 +3092,7 @@ class ClinicalOrchestrator:
         condition_text = "; ".join(patient_history.known_conditions[:5])
         def include_recorded_relationships(answer: str) -> str:
             relationship_context = format_relationships_for_user(
-                context_graph.edges if context_graph else [], max_edges=3
+                context_graph.relevant_relationships() if context_graph else [], max_edges=3
             )
             if not relationship_context:
                 return answer
@@ -3103,6 +3190,19 @@ class ClinicalOrchestrator:
                 "consult a clinician or coding specialist directly."
             )
 
+        if (
+            not is_clinical
+            and intent.intent_category == "symptom_triage"
+            and re.search(r"\bsore throat\b", question, re.IGNORECASE)
+        ):
+            return (
+                "I can't tell what's causing the throat pain from this message alone. "
+                "Can you swallow fluids and saliva normally, and when did the pain start? "
+                "If you're having trouble breathing, can't swallow, or the symptoms are severe and "
+                "getting worse quickly, seek emergency help now. "
+                "[NHS sore throat guidance](https://www.nhs.uk/symptoms/sore-throat/)"
+            )
+
         if intent.intent_category == "general_info":
             return include_recorded_relationships(
                 "I understand the question, but the sources I could verify did not directly support "
@@ -3121,14 +3221,6 @@ class ClinicalOrchestrator:
         if intent.intent_category in {
             "symptom_triage", "maternity", "msk", "mental_health", "chronic_condition"
         }:
-            if condition_text:
-                return include_recorded_relationships(
-                    f"I understand this as a follow-up about {condition_text}; you do not need to "
-                    "repeat where the problem is or name the condition again. I could not verify "
-                    "enough current guidance just now, so I will not guess at a recovery time. "
-                    "Tell me only what has changed since the last message, whether it is improving "
-                    "or worsening, and whether any new fever or severe symptoms have appeared."
-                )
             return include_recorded_relationships(
                 "I can help, but I need a little more detail to give you a useful answer. "
                 "Tell me where the problem is, when it started, how severe it is, and whether it is "

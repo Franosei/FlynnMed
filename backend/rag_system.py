@@ -1645,6 +1645,8 @@ class RAGEngine:
             triage_summaries=triage_summaries,
             relationships=relationships,
             longitudinal_memory=longitudinal_memory_summary,
+            clinical_notes=clinical_notes,
+            care_plans=care_plans,
         )
 
         bundle = self._orchestrator.prepare_bundle(
@@ -3136,6 +3138,9 @@ class RAGEngine:
     ) -> Dict:
         enriched = dict(payload)
         trace = enriched.get("trace", {})
+        if trace.get("retrieval_mode") == "case_intake":
+            enriched["triage_summary"] = {}
+            return enriched
         risk_level = trace.get("risk_level") or (
             "crisis" if trace.get("crisis_detected") else "routine"
         )

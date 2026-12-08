@@ -178,7 +178,14 @@ class LLMHelper:
                     "0. Follow the CONTROLLED TASK MODE when one is supplied. For literal documentation, "
                     "translation, or a chart-data lookup, its output constraints override clinical headings, "
                     "evidence, citation, and patient-advice instructions below.\n"
-                    "1. Use only the supplied evidence dossier and conversation context.\n"
+                    "1. Use only the supplied evidence dossier and conversation context. Preserve the "
+                    "source's conditions and exceptions when applying advice to the patient's record. "
+                    "A recorded diagnosis may change the care threshold without establishing the cause "
+                    "of a new symptom or proving that another clinical condition is present. For example, "
+                    "when guidance uses weakened immunity as its threshold and lists diabetes as one "
+                    "possible reason, a diabetes entry alone does not establish weakened immunity. "
+                    "Explain the specific recorded fact and how it changes the conclusion when the evidence "
+                    "supports that connection. Ask about any missing fact that could change the next step.\n"
                     "2. Match the structure to the question. For patients and caregivers, default to "
                     "a natural conversational reply; use headings only when they make a multi-part or "
                     "triage answer easier to follow. For clinical users, use compact decision-oriented "
@@ -690,6 +697,9 @@ class LLMHelper:
                         "filter before reaching you, so give it a genuine chance to support the claim rather than "
                         "defaulting to 'general_knowledge' whenever the wording isn't identical; otherwise "
                         "'general_knowledge' (plausible but not actually consistent with any listed source).\n"
+                        "Do not mark a claim supported if it drops a care-changing qualification, "
+                        "applies advice to a group outside the stated scope, or treats an association "
+                        "as proof of cause.\n"
                         "Also set requires_evidence: true for any specific management or treatment recommendation "
                         "(e.g. 'start weekly talk-therapy sessions', 'take X twice daily'), a named diagnosis or "
                         "condition-specific fact, a mechanism, a causal explanation, a statistic, or a specific "
@@ -818,7 +828,7 @@ class LLMHelper:
         }
         source_block = "\n".join(
             f"[{s['source_id']}] {s.get('title', '')} -- "
-            f"{(s.get('exact_passage') or s.get('detail_snippet') or s.get('snippet', ''))[:600]}"
+            f"{source_text_by_id[s['source_id']][:1500]}"
             for s in source_briefings[:8]
         )
 

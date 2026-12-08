@@ -29,7 +29,7 @@ load_dotenv()
 
 def _smtp_config() -> tuple[str, int, str, str]:
     host = os.getenv("SMTP_HOST", "")
-    port = int(os.getenv("SMTP_PORT", "587"))
+    port = int(os.getenv("SMTP_PORT", "").strip() or "587")
     user = os.getenv("SMTP_USER", "")
     password = os.getenv("SMTP_PASSWORD", "")
     return host, port, user, password
@@ -92,6 +92,8 @@ def _send(to_address: str, subject: str, html: str, text: str) -> None:
         )
     except smtplib.SMTPException as exc:
         raise ValueError(f"SMTP error: {exc}")
+    except OSError as exc:
+        raise ValueError("Could not connect to the email server.") from exc
 
 
 def send_clinical_note_email(to_address: str, display_name: str, note: Dict) -> None:
