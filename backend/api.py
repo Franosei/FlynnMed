@@ -83,6 +83,7 @@ from backend.identity_verification import (
 )
 from backend.models.security import ClinicianRegistration
 from backend.rate_limit import DistributedRateLimitMiddleware
+from backend.repositories.sql_user_store import SqlUserStore
 from backend.feedback_store import save_feedback
 from backend.fhir.stub_client import fhir_integration_status
 from backend.document_analysis_agent import (
@@ -158,21 +159,26 @@ app = FastAPI(title=f"{PRODUCT_NAME} API", lifespan=_app_lifespan)
 app.add_middleware(DistributedRateLimitMiddleware)
 
 
+def _database_unavailable(request: Request) -> JSONResponse:
+    message = (
+        "Account creation is temporarily unavailable. Please try again later."
+        if request.url.path == "/api/auth/signup"
+        else "FlynnMed is temporarily unavailable. Please try again later."
+    )
+    return JSONResponse(status_code=503, content={"detail": message})
+
+
 @app.exception_handler(DatabaseConfigurationError)
 async def database_configuration_error(
     request: Request,
     exc: DatabaseConfigurationError,
 ) -> JSONResponse:
-    del request, exc
-    return JSONResponse(
-        status_code=503,
-        content={
-            "detail": (
-                "Clinician access is unavailable because the secure patient database is not connected. "
-                "Set DATABASE_URL, run the database migrations, then restart FlynnMed."
-            )
-        },
+    logger.error(
+        "Database configuration failed route=%s error_type=%s",
+        getattr(request.scope.get("route"), "path", "unknown"),
+        type(exc).__name__,
     )
+    return _database_unavailable(request)
 
 
 @app.exception_handler(SQLAlchemyError)
@@ -180,20 +186,13 @@ async def relational_database_error(
     request: Request,
     exc: SQLAlchemyError,
 ) -> JSONResponse:
-    del request
     logger.error(
-        "Relational database request failed",
-        exc_info=(type(exc), exc, exc.__traceback__),
+        "Database request failed route=%s error_type=%s sqlstate=%s",
+        getattr(request.scope.get("route"), "path", "unknown"),
+        type(exc).__name__,
+        getattr(getattr(exc, "orig", None), "sqlstate", None),
     )
-    return JSONResponse(
-        status_code=503,
-        content={
-            "detail": (
-                "Clinician access is unavailable because the secure patient database is not ready. "
-                "Check the database connection, apply the current migrations, then restart FlynnMed."
-            )
-        },
-    )
+    return _database_unavailable(request)
 
 app.add_middleware(
     CORSMiddleware,
@@ -255,6 +254,8 @@ def _public_profile(username: str, db: Session | None = None) -> Dict:
     profile.account_kind as authoritative whenever it's present (over the
     old role-string heuristic), it made every clinician appear as a patient
     app-wide, not just here."""
+    if db is not None:
+        return {"username": username, **SqlUserStore.get_user_profile(username, session=db)}
     profile = UserStore.get_user_profile(username)
     account = None
     registration = None
@@ -641,7 +642,9 @@ def readiness() -> Dict:
         with get_session_factory()() as session:
             session.execute(text("SELECT 1"))
             revision = session.execute(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
-        if revision != _expected_schema_revision():
+        expected_revision = _expected_schema_revision()
+        if revision != expected_revision:
+            logger.warning("Database schema revision mismatch installed=%s expected=%s", revision, expected_revision)
             raise RuntimeError("Database schema is not current.")
     except Exception as exc:
         logger.warning("Readiness check failed error_type=%s", type(exc).__name__)
@@ -778,7 +781,7 @@ def signup(payload: SignupPayload, request: Request, response: Response, db: Ses
         raise HTTPException(status_code=409, detail="That email address is already registered.")
 
     accepted_at = _utc_now()
-    created = UserStore.create_user(
+    created = SqlUserStore.create_user(
         username,
         payload.password,
         display_name=full_name,
@@ -797,11 +800,12 @@ def signup(payload: SignupPayload, request: Request, response: Response, db: Ses
         # `role` above is only ever cosmetic display/terms metadata. See
         # AccountKind's docstring in backend/models/account.py.
         account_kind=AccountKind.patient,
+        session=db,
     )
     if not created:
         raise HTTPException(status_code=400, detail="Account creation failed. Try another username or email.")
 
-    UserStore.update_last_login(username)
+    SqlUserStore.update_last_login(username, session=db)
     account, token = _auth_session_for(db, username, request, response)
     if is_clinician_role(payload.role):
         submit_clinician_registration(
@@ -814,6 +818,8 @@ def signup(payload: SignupPayload, request: Request, response: Response, db: Ses
             require_verified_email=False,
         )
     code = create_email_challenge(db, account)
+    db.flush()
+    result = _auth_payload(account, token, db)
     # Persist the code before SMTP so a transient delivery failure can be
     # recovered safely through the authenticated resend endpoint.
     db.commit()
@@ -823,7 +829,6 @@ def signup(payload: SignupPayload, request: Request, response: Response, db: Ses
     except ValueError:
         logger.warning("Verification email delivery failed account_id=%s", account.id)
         delivery = "failed"
-    result = _auth_payload(account, token, db)
     result["verification_delivery"] = delivery
     return result
 

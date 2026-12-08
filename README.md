@@ -347,17 +347,20 @@ The evaluation harness exercises the production RAG pipeline against HealthBench
 
 ## Docker and deployment
 
-The Dockerfile builds the React client in a Node stage, installs the Python runtime in a separate stage, applies database migrations at startup and serves the API and built client from one container.
+The Dockerfile builds the React client in a Node stage and serves it with the API from a Python container. The release command applies database migrations before the web process starts.
 
 For a local containerised deployment:
 
 ```powershell
 Copy-Item .env.example .env
 # Complete .env before continuing.
-docker compose up --build
+docker compose up -d --wait db
+docker compose build app
+docker compose run --rm app sh scripts/release.sh
+docker compose up -d app
 ```
 
-Open `http://127.0.0.1:8000` and confirm `http://127.0.0.1:8000/api/health` returns an OK response.
+Open `http://127.0.0.1:8000` after `http://127.0.0.1:8000/readyz` returns HTTP 200. The readiness check verifies the database connection and the expected migration revision.
 
 For Railway or another container platform:
 
@@ -365,7 +368,7 @@ For Railway or another container platform:
 2. set `DATA_BACKEND=sql`, the OpenAI credentials and strong application secrets;
 3. configure SMTP (required for new-account verification), the PHI processor
    allowlist, distributed rate limiting, and a clinician-review admin key;
-4. configure `sh scripts/release.sh` as the one-off release/pre-deploy command;
+4. configure `sh scripts/release.sh` as the one-off release/pre-deploy command and `/readyz` as the deployment health check;
 5. leave MCP disabled, or set `MCP_ENABLED=true` and provide clients with their FlynnMed account JWT; and
 6. deploy using the repository Dockerfile.
 

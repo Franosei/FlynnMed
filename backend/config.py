@@ -66,6 +66,9 @@ def database_url() -> str:
             "DATABASE_URL is required (Postgres) -- the legacy JSON-file/dual-backend "
             "local-dev store has been retired. Run `docker compose up -d db` for local dev."
         )
+    scheme, separator, address = url.partition("://")
+    if separator and scheme in {"postgres", "postgresql"}:
+        return f"postgresql+psycopg://{address}"
     return url
 
 

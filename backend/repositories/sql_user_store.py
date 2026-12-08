@@ -19,6 +19,7 @@ Two structural differences from the legacy store, both deliberate:
 from __future__ import annotations
 
 import uuid
+from contextlib import nullcontext
 from datetime import date, datetime, timezone
 from typing import Dict, List, Optional
 
@@ -249,13 +250,15 @@ class SqlUserStore:
         date_of_birth: str = "",
         biological_sex: str = "",
         account_kind: Optional[AccountKind] = None,
+        *,
+        session: Optional[Session] = None,
     ) -> bool:
         key = _normalize_username(username)
         normalized_email = (email or "").strip().lower()
         if not key or len(password) < 8 or "@" not in normalized_email:
             return False
 
-        with _session() as db:
+        with (nullcontext(session) if session is not None else _session()) as db:
             if _get_account(db, key) is not None:
                 return False
             existing_email = db.execute(select(Account).where(Account.email == normalized_email)).scalar_one_or_none()
@@ -313,7 +316,8 @@ class SqlUserStore:
                 db.add(patient)
 
             _append_activity(db, account.id, "account_created", "Account created", metadata={"terms_version": account.terms_version})
-            db.commit()
+            if session is None:
+                db.commit()
             return True
 
     @staticmethod
@@ -346,14 +350,15 @@ class SqlUserStore:
             return ok
 
     @staticmethod
-    def update_last_login(username: str) -> None:
-        with _session() as db:
+    def update_last_login(username: str, *, session: Optional[Session] = None) -> None:
+        with (nullcontext(session) if session is not None else _session()) as db:
             account = _get_account(db, username)
             if account is None:
                 return
             account.last_login_at = _utc_now()
             _append_activity(db, account.id, "login", "User logged in")
-            db.commit()
+            if session is None:
+                db.commit()
 
     @staticmethod
     def is_email_verified(username: str) -> bool:
@@ -374,8 +379,8 @@ class SqlUserStore:
     # ── Profile ───────────────────────────────────────────────────────────
 
     @staticmethod
-    def get_user_profile(username: str) -> Dict:
-        with _session() as db:
+    def get_user_profile(username: str, *, session: Optional[Session] = None) -> Dict:
+        with (nullcontext(session) if session is not None else _session()) as db:
             account = _get_account(db, username)
             if account is None:
                 return {}
