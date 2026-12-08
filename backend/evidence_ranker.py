@@ -185,6 +185,8 @@ class TieredSource:
     licence_url: str = ""
     attribution: str = ""
     updated_at: str = ""
+    retrieved_at: str = ""
+    publisher_snapshot_hash: str = ""
     pmcid: str = ""
     query: str = ""
     similarity: float = 0.0
@@ -229,6 +231,8 @@ class TieredSource:
             licence_url=source.get("licence_url", ""),
             attribution=source.get("attribution", ""),
             updated_at=source.get("updated_at", ""),
+            retrieved_at=source.get("retrieved_at", ""),
+            publisher_snapshot_hash=source.get("publisher_snapshot_hash", ""),
             pmcid=source.get("pmcid", ""),
             query=source.get("query", ""),
             similarity=float(source.get("similarity", source.get("relevance", 0.0))),
@@ -268,6 +272,8 @@ class TieredSource:
             "licence_url": self.licence_url,
             "attribution": self.attribution,
             "updated_at": self.updated_at,
+            "retrieved_at": self.retrieved_at,
+            "publisher_snapshot_hash": self.publisher_snapshot_hash,
             "pmcid": self.pmcid,
             "query": self.query,
             "similarity": self.similarity,
@@ -347,9 +353,10 @@ class EvidenceRanker:
             return [], self._build_quality_report([], [], patient_history, context_graph)
 
         try:
-            query_vector = memory_store._embed_text(question)
             source_texts = [self._source_text(source) for source in sources]
-            source_vectors = memory_store._embed_texts(source_texts)
+            query_vector, *source_vectors = memory_store._embed_texts([question, *source_texts])
+            if len(source_vectors) != len(sources):
+                raise ValueError("Evidence embeddings were incomplete")
             semantic_scores = [float(np.dot(query_vector, sv)) for sv in source_vectors]
         except Exception as exc:
             print(f"EvidenceRanker embedding failed, using fallback scores: {exc}")

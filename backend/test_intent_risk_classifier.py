@@ -5,6 +5,20 @@ from types import SimpleNamespace
 from backend.intent_risk_classifier import IntentRiskClassifier
 
 
+def test_crisis_prescreen_understands_lay_stroke_phrasing():
+    classifier = object.__new__(IntentRiskClassifier)
+    active = (
+        "I suddenly cannot move my left arm and my words are slurred. Could it be because I missed breakfast?",
+        "My smile has just gone lopsided and I cannot get my words out.",
+        "My dad suddenly cannot lift one arm and what he says sounds garbled.",
+    )
+    assert all(classifier._crisis_prescreen(text) for text in active)
+    assert not classifier._crisis_prescreen("What are common stroke symptoms?")
+    assert not classifier._crisis_prescreen(
+        "Two years ago I suddenly couldn't move my left arm. What does rehab involve?"
+    )
+
+
 class _FakeCompletions:
     def __init__(self, payload: dict):
         self._payload = payload

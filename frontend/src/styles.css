@@ -2607,13 +2607,6 @@ label {
   font-weight: 850;
 }
 
-/* Trace ID -- smaller and muted, clinicians only */
-.trace-id {
-  font-size: 0.72rem;
-  color: var(--muted);
-  opacity: 0.6;
-}
-
 /* Clinician inline trend panel */
 .clinical-trends {
   display: grid;

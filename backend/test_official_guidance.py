@@ -1,3 +1,6 @@
+from threading import Event
+from time import monotonic, time
+
 from backend.official_guidance import OfficialGuidanceEngine
 
 
@@ -19,7 +22,7 @@ class _MedicinePageResponse:
 
 
 def test_exact_medicine_lookup_uses_stable_nhs_pages_and_keeps_allergy_text(
-    monkeypatch,
+    monkeypatch, tmp_path,
 ):
     calls = []
 
@@ -29,12 +32,15 @@ def test_exact_medicine_lookup_uses_stable_nhs_pages_and_keeps_allergy_text(
 
     monkeypatch.setattr("backend.official_guidance.requests.get", fake_get)
 
-    sources = OfficialGuidanceEngine().search_medicine("flucloxacillin", limit=3)
+    engine = OfficialGuidanceEngine(medicine_cache_path=tmp_path / "public.sqlite3")
+    sources = engine.search_medicine("flucloxacillin", limit=3)
 
     assert len(sources) == 3
     assert all(source["provider"] == "nhs" for source in sources)
     assert all("/medicines/flucloxacillin/" in source["url"] for source in sources)
     assert any("penicillin-type antibiotic" in source["detail_snippet"] for source in sources)
+    assert any("/side-effects-of-flucloxacillin/" in url for url in calls)
+    assert engine.search_medicine("flucloxacillin", limit=3) == sources
     assert len(calls) == 3
 
 
@@ -45,6 +51,69 @@ def test_exact_medicine_lookup_rejects_non_name_input_without_network(monkeypatc
     )
 
     assert OfficialGuidanceEngine().search_medicine("https://example.com/?x=1") == []
+
+
+def test_exact_medicine_lookup_returns_completed_pages_before_deadline(monkeypatch, tmp_path):
+    release = Event()
+    engine = OfficialGuidanceEngine(medicine_cache_path=tmp_path / "public.sqlite3")
+
+    def get_page(url, **kwargs):
+        if "/about-" in url:
+            release.wait(timeout=3)
+        return _MedicinePageResponse(url)
+
+    monkeypatch.setattr("backend.official_guidance.requests.get", get_page)
+    try:
+        sources = engine.search_medicine("flucloxacillin", limit=2, deadline=monotonic() + 0.5)
+        assert len(sources) == 1
+        assert "/side-effects-of-flucloxacillin/" in sources[0]["url"]
+    finally:
+        release.set()
+
+
+def test_fresh_public_snapshot_is_reused_after_restart_but_expired_copy_is_not(monkeypatch, tmp_path):
+    path = tmp_path / "public.sqlite3"
+    monkeypatch.setattr("backend.official_guidance.requests.get", lambda url, **kwargs: _MedicinePageResponse(url))
+    first = OfficialGuidanceEngine(medicine_cache_path=path).search_medicine("flucloxacillin", limit=1)[0]
+    monkeypatch.setattr(
+        "backend.official_guidance.requests.get",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("network called")),
+    )
+
+    restarted = OfficialGuidanceEngine(medicine_cache_path=path)
+    cached = restarted.search_medicine("flucloxacillin", limit=1, topic="allergy", cached_only=True)[0]
+    assert cached["url"] == first["url"]
+    assert cached["retrieved_at"] == first["retrieved_at"]
+    assert cached["publisher_snapshot_hash"] == first["publisher_snapshot_hash"]
+
+    monkeypatch.setattr("backend.public_medicine_cache.time", lambda: time() + 86401)
+    assert restarted.search_medicine("flucloxacillin", limit=1, cached_only=True) == []
+
+
+def test_medicine_redirect_is_not_eligible_for_cache(monkeypatch, tmp_path):
+    path = tmp_path / "public.sqlite3"
+    monkeypatch.setattr(
+        "backend.official_guidance.requests.get",
+        lambda url, **kwargs: _MedicinePageResponse("https://example.com/"),
+    )
+    engine = OfficialGuidanceEngine(medicine_cache_path=path)
+    assert engine.search_medicine("flucloxacillin") == []
+    assert not path.exists()
+
+
+def test_live_withdrawal_removes_the_cached_page(monkeypatch, tmp_path):
+    engine = OfficialGuidanceEngine(medicine_cache_path=tmp_path / "public.sqlite3")
+    monkeypatch.setattr("backend.official_guidance.requests.get", lambda url, **kwargs: _MedicinePageResponse(url))
+    assert engine.search_medicine("flucloxacillin", limit=1)
+
+    def gone(url, **kwargs):
+        response = _MedicinePageResponse(url)
+        response.status_code = 410
+        return response
+
+    monkeypatch.setattr("backend.official_guidance.requests.get", gone)
+    assert engine.search_medicine("flucloxacillin", limit=1, refresh=True) == []
+    assert engine.search_medicine("flucloxacillin", limit=1, cached_only=True) == []
 
 
 class _JsonResponse:
@@ -183,7 +252,7 @@ def test_search_runs_all_official_providers_and_isolates_failure(monkeypatch):
         "_search_va_dod",
         lambda *args: [{"url": "https://va/1"}],
     )
-    monkeypatch.setattr(engine, "_enrich_with_page_content", lambda sources: sources)
+    monkeypatch.setattr(engine, "_enrich_with_page_content", lambda sources, **kwargs: sources)
 
     sources = engine.search("asthma", per_source_limit=1)
 

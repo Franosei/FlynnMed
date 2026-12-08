@@ -34,6 +34,20 @@ def _rag() -> RAGEngine:
     return RAGEngine(embedding_dir="data/uploads")
 
 
+def test_prebuilt_reply_is_displayed_before_triage_persistence():
+    rag = object.__new__(RAGEngine)
+    payload = {"answer_markdown": "Which reading do you mean?", "trace": {}}
+    with (
+        patch.object(rag, "_prepare_answer_bundle", return_value={"kind": "final", "payload": payload}),
+        patch.object(rag, "_enrich_prebuilt_payload", return_value=payload) as enrich,
+    ):
+        events = rag.stream_user_question_events("What about that result?", allow_generated_media=False)
+        assert next(events)["type"] == "status"
+        assert next(events) == {"type": "token", "delta": payload["answer_markdown"]}
+        enrich.assert_not_called()
+        assert next(events)["type"] == "final"
+
+
 def test_alignment_check_failing_twice_blocks_the_answer():
     rag = _rag()
     bundle = _minimal_bundle([{"source_id": "S1", "title": "Test source", "evidence_tier": 1}])

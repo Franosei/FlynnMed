@@ -13,12 +13,12 @@ class _FakeMemory:
 
 
 class _FakePubMed:
-    def search_article_records(self, query, n):
+    def search_article_records(self, query, n, *, refresh=False):
         return []
 
 
 class _FakeOfficialGuidance:
-    def search(self, queries, top_k, preferred=None):
+    def search(self, queries, top_k, preferred=None, *, refresh=False):
         return []
 
 
@@ -65,6 +65,78 @@ def _build_orchestrator(monkeypatch) -> ClinicalOrchestrator:
         query_expander=_FakeQueryExpander(),
         moderation=_FakeModeration(),
     )
+
+
+def test_stroke_prescreen_routes_patient_and_nurse_before_retrieval(monkeypatch):
+    orchestrator = _build_orchestrator(monkeypatch)
+    question = "My dad suddenly cannot lift one arm and what he says sounds garbled."
+    for role, expected_action in (
+        ("patient", "call 999"),
+        ("nurse", "activate your local emergency stroke pathway now"),
+    ):
+        bundle = orchestrator.prescreen_crisis(question, None, {"role": role}, [])
+        assert bundle["payload"]["trace"]["retrieval_mode"] == "crisis_escalation"
+        assert expected_action in bundle["payload"]["answer_markdown"].lower()
+
+
+def test_same_question_is_grounded_in_each_chart_when_evidence_is_unavailable(monkeypatch):
+    orchestrator = _build_orchestrator(monkeypatch)
+    orchestrator.intent_classifier.classify = lambda *a, **kw: IntentClassification(
+        intent_category="general_info", risk_level="routine", pathway_hint="general_triage"
+    )
+    monkeypatch.setattr(AgenticRetrievalLoop, "run", lambda *args, **kwargs: {})
+    question = "Can this peak flow from my chart tell me whether I have asthma?"
+
+    def response(kind, value, unit):
+        bundle = orchestrator.prepare_bundle(
+            question=question,
+            user=None,
+            user_profile={},
+            longitudinal_memory_summary="",
+            vitals=[{"type": kind, "value": value, "unit": unit}],
+        )
+        return bundle["payload"]["answer_markdown"]
+
+    urinary = response("peak_urinary_flow_rate", "12", "mL/s")
+    respiratory = response("peak_expiratory_flow", "260", "L/min")
+    assert "12 mL/s" in urinary and "cannot tell us whether" in urinary
+    assert "260 L/min" in respiratory and "12 mL/s" not in respiratory
+    assert "couldn't verify enough evidence" in respiratory
+
+
+def test_longitudinal_medication_followup_uses_timing_and_audience(monkeypatch):
+    orchestrator = _build_orchestrator(monkeypatch)
+    orchestrator.intent_classifier.classify = lambda *a, **kw: IntentClassification(
+        intent_category="medication_query", risk_level="routine", pathway_hint="medications"
+    )
+    observed_topics = []
+
+    def no_sources(self, **kwargs):
+        observed_topics.append(kwargs["medicine_topic"])
+        assert kwargs["question_medications"] == ["ramipril"]
+        return {}
+
+    monkeypatch.setattr(AgenticRetrievalLoop, "run", no_sources)
+    question = "Does that change what is most likely, and what should I say?"
+
+    def response(role, history):
+        result = orchestrator.prepare_bundle(
+            question=question,
+            user=None,
+            user_profile={"role": role},
+            longitudinal_memory_summary="",
+            medications=[{"name": "ramipril"}],
+            chat_history=[{"role": "user", "content": history}],
+        )
+        return result["payload"]["answer_markdown"]
+
+    patient = response("patient", "My cough started one week after my first ramipril dose.")
+    nurse = response("nurse", "The chart records the cough before the first ramipril dose.")
+    assert observed_topics == ["cough", "cough"]
+    assert "timing alone does not establish" in patient
+    assert "speak to the care team" in patient
+    assert "cannot explain its original onset" in nurse
+    assert "In handover" in nurse
 
 
 def test_ambiguous_routine_question_short_circuits_before_retrieval(monkeypatch):
@@ -295,6 +367,59 @@ class _FakeAgentCompletions:
         )
 
 
+def test_live_retrieval_runs_before_any_medicine_snapshot_is_used():
+    calls = []
+    url = "https://www.nhs.uk/medicines/ramipril/side-effects-of-ramipril/"
+    cached = {"url": url, "title": "Ramipril", "detail_snippet": "Ramipril can cause a cough."}
+    live = {**cached, "detail_snippet": "This freshly fetched guidance discusses ramipril and cough."}
+
+    def run(live_sources, allow_fallback=True):
+        calls.clear()
+
+        def search_medicine(name, *, cached_only=False, refresh=False, **kwargs):
+            if cached_only:
+                return [cached]
+            assert refresh is True
+            calls.append("medicine")
+            return live_sources
+
+        def search_guidance(*args, refresh=False):
+            assert refresh is True
+            calls.append("guidance")
+            return []
+
+        def search_research(*args, refresh=False):
+            assert refresh is True
+            calls.append("research")
+            return []
+
+        loop = AgenticRetrievalLoop(
+            llm=object(),
+            official_guidance=SimpleNamespace(search=search_guidance, search_medicine=search_medicine),
+            pubmed=SimpleNamespace(search_article_records=search_research),
+            memory=object(),
+            user=None,
+        )
+        result = loop.run(
+            question="Could ramipril cause a cough?",
+            patient_summary="",
+            role_key="patient",
+            pathway_hint="medications",
+            question_medications=["ramipril"],
+            medicine_topic="cough",
+            max_iterations=0,
+            allow_cached_medicine_fallback=allow_fallback,
+        )
+        assert set(calls) == {"medicine", "guidance", "research"}
+        return result
+
+    assert run([live])["collected_sources"] == [live]
+    assert run([])["collected_sources"] == [cached]
+    assert run([], allow_fallback=False)["collected_sources"] == []
+    superseded = {**live, "detail_snippet": "The updated page addresses a different topic."}
+    assert run([superseded])["collected_sources"] == [superseded]
+
+
 def test_exclude_mismatched_sources_strips_source_and_recomputes_report():
     """
     evidence_ranker has no concept of cross-specialty term mismatch (e.g. respiratory
@@ -396,7 +521,7 @@ class _FakeOfficialGuidanceSequenced:
         self._responses = list(responses)
         self.calls = []
 
-    def search(self, queries, top_k, preferred=None):
+    def search(self, queries, top_k, preferred=None, *, refresh=False):
         self.calls.append(list(queries))
         if self._responses:
             return self._responses.pop(0)

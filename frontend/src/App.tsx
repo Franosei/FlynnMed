@@ -2666,7 +2666,6 @@ function MessageBubble({
           <div className="message-meta">
             <strong>FlynnMed</strong>
             {message.timestamp && <span>{formatTimestamp(message.timestamp)}</span>}
-            {!patientView && message.trace_id && <span className="trace-id">{message.trace_id}</span>}
           </div>
         )}
         {isUser && (uploadedImageSrc || metadata.uploaded_image_name) && (

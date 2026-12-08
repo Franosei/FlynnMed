@@ -1,7 +1,10 @@
 import html
 import re
-from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
+from pathlib import Path
+from time import monotonic, time
 from typing import Dict, List
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 from xml.etree import ElementTree as ET
@@ -9,6 +12,7 @@ from xml.etree import ElementTree as ET
 import requests
 
 from backend.product_config import PRODUCT_NAME
+from backend.public_medicine_cache import PublicMedicineCache, is_nhs_medicine_page
 
 
 class OfficialGuidanceEngine:
@@ -36,9 +40,10 @@ class OfficialGuidanceEngine:
         "(+https://www.nhs.uk/; https://medlineplus.gov/)"
     )
 
-    def __init__(self) -> None:
+    def __init__(self, *, medicine_cache_path: Path | None = None) -> None:
         self.search_cache: Dict[tuple, List[Dict]] = {}
         self.page_cache: Dict[str, str] = {}
+        self.public_medicine_cache = PublicMedicineCache(medicine_cache_path)
         self.myhealthfinder_topics: List[Dict] | None = None
 
     def search(
@@ -46,6 +51,8 @@ class OfficialGuidanceEngine:
         queries: str | List[str],
         per_source_limit: int = 1,
         preferred_sources: List[str] | None = None,
+        *,
+        refresh: bool = False,
     ) -> List[Dict]:
         normalized_queries = self._normalize_queries(queries)
         if not normalized_queries:
@@ -53,7 +60,7 @@ class OfficialGuidanceEngine:
 
         cache_key = (tuple(normalized_queries), per_source_limit, tuple(sorted(preferred_sources or [])))
         cached = self.search_cache.get(cache_key)
-        if cached is not None:
+        if cached is not None and not refresh:
             return [dict(source) for source in cached]
 
         search_methods = (
@@ -83,11 +90,20 @@ class OfficialGuidanceEngine:
 
         preferred_ranked = self._apply_preferred_sources(collected, preferred_sources)
         deduped = self._dedupe_and_number(preferred_ranked)
-        enriched = self._enrich_with_page_content(deduped)
+        enriched = self._enrich_with_page_content(deduped, refresh=refresh)
         self.search_cache[cache_key] = [dict(source) for source in enriched]
         return enriched
 
-    def search_medicine(self, medicine_name: str, limit: int = 4) -> List[Dict]:
+    def search_medicine(
+        self,
+        medicine_name: str,
+        limit: int = 4,
+        *,
+        topic: str = "",
+        deadline: float | None = None,
+        cached_only: bool = False,
+        refresh: bool = False,
+    ) -> List[Dict]:
         """Fetch exact NHS medicine pages without relying on the site search UI.
 
         NHS medicine pages use stable slugs.  This is especially useful when a
@@ -105,28 +121,43 @@ class OfficialGuidanceEngine:
             return []
 
         page_names = [
+            f"side-effects-of-{slug}",
             f"about-{slug}",
             f"how-and-when-to-take-{slug}",
             f"common-questions-about-{slug}",
             f"who-can-and-cannot-take-{slug}",
-            f"side-effects-of-{slug}",
         ][: max(1, min(limit, 4))]
         urls = [
             f"https://www.nhs.uk/medicines/{slug}/{page_name}/"
             for page_name in page_names
         ]
+        if cached_only:
+            sources = [
+                source
+                for url in urls
+                if (source := self._fetch_exact_nhs_medicine_page(url, cleaned_name, topic, cached_only=True))
+            ]
+            return self._dedupe_and_number(sources)[:limit]
 
-        with ThreadPoolExecutor(max_workers=len(urls)) as executor:
+        executor = ThreadPoolExecutor(max_workers=len(urls))
+        try:
             futures = [
                 executor.submit(
                     self._fetch_exact_nhs_medicine_page,
                     url,
                     cleaned_name,
+                    topic,
+                    refresh=refresh,
                 )
                 for url in urls
             ]
+            completed, _ = wait(
+                futures, timeout=None if deadline is None else max(0, deadline - monotonic())
+            )
             sources = []
             for future in futures:
+                if future not in completed:
+                    continue
                 try:
                     source = future.result()
                 except Exception as exc:
@@ -134,32 +165,39 @@ class OfficialGuidanceEngine:
                     source = None
                 if source:
                     sources.append(source)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
         return self._dedupe_and_number(sources)[:limit]
 
     def _fetch_exact_nhs_medicine_page(
-        self, url: str, medicine_name: str
+        self, url: str, medicine_name: str, topic: str = "", *, cached_only: bool = False, refresh: bool = False
     ) -> Dict | None:
-        response = requests.get(
-            url,
-            headers={"User-Agent": self.USER_AGENT},
-            timeout=6,
-        )
-        if response.status_code == 404:
+        page = None if refresh else self.public_medicine_cache.read(url)
+        if cached_only and page is None:
             return None
-        response.raise_for_status()
+        if page is not None:
+            title, paragraphs, fetched_at = page
+        else:
+            requested_at = time()
+            response = requests.get(url, headers={"User-Agent": self.USER_AGENT}, timeout=3)
+            same_page = is_nhs_medicine_page(response.url) and response.url.rstrip("/") == url.rstrip("/")
+            if response.status_code in {404, 410} and same_page:
+                self.public_medicine_cache.discard(url, fetched_before=requested_at)
+                return None
+            response.raise_for_status()
+            if not same_page:
+                return None
+            fetched_at = time()
+            heading = re.search(r"<h1[^>]*>(.*?)</h1>", response.text, re.IGNORECASE | re.DOTALL)
+            title = self._clean_html(heading.group(1) if heading else medicine_name)
+            main = re.search(r"<main\b[^>]*>(.*?)</main>", response.text, re.IGNORECASE | re.DOTALL)
+            paragraphs = self._page_paragraphs(main.group(1) if main else response.text, min_length=30)
+            self.public_medicine_cache.write(url, title, paragraphs, fetched_at)
 
-        heading_match = re.search(
-            r"<h1[^>]*>(?P<title>.*?)</h1>",
-            response.text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        title = self._clean_html(
-            heading_match.group("title") if heading_match else medicine_name
-        )
-        detail = self._extract_relevant_paragraphs(
-            response.text,
-            f"{medicine_name} used treat allergy contraindications side effects",
+        detail = self._select_relevant_paragraphs(
+            paragraphs,
+            topic or f"{medicine_name} used treat allergy contraindications side effects",
             max_paragraphs=5,
         )
         if not detail:
@@ -176,6 +214,8 @@ class OfficialGuidanceEngine:
             "provider": "nhs",
             "source_type": "official_guidance",
             "authority": "NHS",
+            "retrieved_at": datetime.fromtimestamp(fetched_at, timezone.utc).isoformat(),
+            "publisher_snapshot_hash": sha256("\n".join([title, *paragraphs]).encode()).hexdigest(),
             "jurisdiction": "UK",
             "licence_status": "source_terms",
             "licence_url": "https://www.nhs.uk/our-policies/terms-and-conditions/",
@@ -667,12 +707,12 @@ class OfficialGuidanceEngine:
         except (OSError, OverflowError, ValueError):
             return ""
 
-    def _enrich_with_page_content(self, sources: List[Dict]) -> List[Dict]:
+    def _enrich_with_page_content(self, sources: List[Dict], *, refresh: bool = False) -> List[Dict]:
         if not sources:
             return []
 
         with ThreadPoolExecutor(max_workers=min(6, len(sources))) as executor:
-            futures = [executor.submit(self._fetch_page_excerpt, source) for source in sources]
+            futures = [executor.submit(self._fetch_page_excerpt, source, refresh=refresh) for source in sources]
             enriched = []
             for future in futures:
                 try:
@@ -681,7 +721,7 @@ class OfficialGuidanceEngine:
                     print(f"OfficialGuidanceEngine page enrichment fallback: {exc}")
         return enriched
 
-    def _fetch_page_excerpt(self, source: Dict) -> Dict:
+    def _fetch_page_excerpt(self, source: Dict, *, refresh: bool = False) -> Dict:
         enriched = dict(source)
         if source.get("detail_snippet"):
             return enriched
@@ -692,7 +732,7 @@ class OfficialGuidanceEngine:
 
         cache_key = f"{url}::{source.get('query', '')}"
         cached_excerpt = self.page_cache.get(cache_key)
-        if cached_excerpt is not None:
+        if cached_excerpt is not None and not refresh:
             enriched["detail_snippet"] = cached_excerpt
             return enriched
 
@@ -714,6 +754,9 @@ class OfficialGuidanceEngine:
         return enriched
 
     def _extract_relevant_paragraphs(self, html_text: str, query: str, max_paragraphs: int = 3) -> str:
+        return self._select_relevant_paragraphs(self._page_paragraphs(html_text), query, max_paragraphs)
+
+    def _page_paragraphs(self, html_text: str, min_length: int = 80) -> list[str]:
         cleaned_html = re.sub(r"<script[\s\S]*?</script>", " ", html_text, flags=re.IGNORECASE)
         cleaned_html = re.sub(r"<style[\s\S]*?</style>", " ", cleaned_html, flags=re.IGNORECASE)
         paragraph_matches = re.findall(
@@ -725,12 +768,14 @@ class OfficialGuidanceEngine:
         paragraphs = []
         for paragraph in paragraph_matches:
             text = self._clean_html(paragraph)
-            if len(text) < 80:
+            if len(text) < min_length:
                 continue
             paragraphs.append(text)
 
-        if not paragraphs:
-            return ""
+        return paragraphs
+
+    @staticmethod
+    def _select_relevant_paragraphs(paragraphs: list[str], query: str, max_paragraphs: int) -> str:
 
         query_terms = {term for term in re.findall(r"[a-zA-Z]{4,}", query.lower())}
         scored = []

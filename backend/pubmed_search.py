@@ -19,14 +19,16 @@ class PubMedCentralSearcher:
         self.search_cache: Dict[str, List[Dict[str, str]]] = {}
         self.section_cache: Dict[str, Dict[str, str]] = {}
 
-    def search_article_records(self, query: str, max_results: int = 3) -> List[Dict[str, str]]:
+    def search_article_records(
+        self, query: str, max_results: int = 3, *, refresh: bool = False
+    ) -> List[Dict[str, str]]:
         """
         Searches Europe PMC for open-access article metadata.
         Returns normalized records that are easier to display in the UI and cite in answers.
         """
         cache_key = f"{query}::{max_results}"
         cached = self.search_cache.get(cache_key)
-        if cached is not None:
+        if cached is not None and not refresh:
             return [dict(record) for record in cached]
 
         params = {
@@ -96,12 +98,12 @@ class PubMedCentralSearcher:
         """
         return [record["pmcid"] for record in self.search_article_records(query, max_results=max_results)]
 
-    def fetch_article_sections(self, pmcid: str) -> Dict[str, str]:
+    def fetch_article_sections(self, pmcid: str, *, refresh: bool = False) -> Dict[str, str]:
         """
         Retrieves full-text XML from PMC and extracts relevant sections.
         """
         cached = self.section_cache.get(pmcid)
-        if cached is not None:
+        if cached is not None and not refresh:
             return dict(cached)
 
         url = self.FULLTEXT_URL.format(pmcid=pmcid)

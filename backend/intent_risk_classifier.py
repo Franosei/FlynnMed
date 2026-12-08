@@ -124,6 +124,17 @@ _ACTIVE_EMERGENCY_PATTERN = re.compile(
     r"we are (?:resuscitating|doing cpr)|i am (?:having|experiencing)|can't breathe now)\b",
     re.IGNORECASE,
 )
+_SUDDEN_STROKE_SIGNS = re.compile(
+    r"\b(?:suddenly|sudden|just|right now)\b.{0,100}"
+    r"(?:\b(?:cannot|can['’]t|could not|couldn['’]t)\s+(?:move|lift|raise)\b.{0,25}\b(?:arm|leg)\b"
+    r"|\b(?:smile|face)\b.{0,20}\b(?:lopsided|droop\w*)\b"
+    r"|\b(?:words|speech)\b.{0,20}\b(?:slurr\w*|garbled)\b)"
+    r"|\b(?:smile|face)\b.{0,15}\b(?:just|suddenly)\b.{0,15}\b(?:lopsided|droop\w*)\b",
+    re.IGNORECASE,
+)
+_REMOTE_HISTORY_PATTERN = re.compile(
+    r"\b(?:last year|in childhood|(?:weeks?|months?|years?)\s+ago)\b", re.IGNORECASE
+)
 _EXPLICIT_STABILITY_PATTERN = re.compile(
     r"\b(?:remains?|is|was)\s+(?:clinically\s+|haemodynamically\s+|hemodynamically\s+)?stable\b",
     re.IGNORECASE,
@@ -259,9 +270,13 @@ class IntentRiskClassifier:
         An explicit active emergency still wins for every role.
         """
         text = (question or "").strip()
-        if not any(pattern.search(text) for pattern in _CRISIS_PATTERNS):
+        active = bool(_ACTIVE_EMERGENCY_PATTERN.search(text))
+        sudden_stroke_signs = self.sudden_stroke_signs(text)
+        if not sudden_stroke_signs and not any(
+            pattern.search(text) for pattern in _CRISIS_PATTERNS
+        ):
             return False
-        if _ACTIVE_EMERGENCY_PATTERN.search(text):
+        if active:
             return True
         if (
             role_key in _CLINICAL_ROLES
@@ -274,6 +289,17 @@ class IntentRiskClassifier:
         if role_key in _CLINICAL_ROLES:
             educational = educational or bool(_CLINICAL_EDUCATION_PATTERN.search(text))
         return not educational
+
+    @staticmethod
+    def sudden_stroke_signs(text: str) -> bool:
+        return any(
+            _SUDDEN_STROKE_SIGNS.search(clause)
+            and (
+                not _REMOTE_HISTORY_PATTERN.search(clause)
+                or _ACTIVE_EMERGENCY_PATTERN.search(clause)
+            )
+            for clause in re.split(r"[.!?\n]+", text or "")
+        )
 
     def _calibrate_llm_crisis_label(
         self,

@@ -971,7 +971,7 @@ class RAGEngine:
         """
         yield {
             "type": "status",
-            "message": "Searching live guidance, Europe PMC, and your saved context...",
+            "message": "Checking what needs attention and reviewing the relevant context...",
         }
 
         # Detect if an illustration or video is needed early (fast regex, before retrieval)
@@ -1009,6 +1009,14 @@ class RAGEngine:
             fact_source=fact_source,
         )
         if bundle["kind"] == "final":
+            trace = bundle["payload"].setdefault("trace", {})
+            timings = trace.setdefault("stage_timings_ms", {})
+            elapsed_ms = round((perf_counter() - request_started) * 1000, 3)
+            timings["prepare_bundle"] = elapsed_ms
+            timings["first_verified_text"] = elapsed_ms
+            answer_text = bundle["payload"].get("answer_markdown")
+            if answer_text:
+                yield {"type": "token", "delta": answer_text}
             payload = self._enrich_prebuilt_payload(
                 question=question, payload=bundle["payload"], user=user
             )
@@ -1104,7 +1112,18 @@ class RAGEngine:
             (perf_counter() - generation_started) * 1000, 3
         )
 
-        # Generate illustration or video after streaming (non-blocking for tokens)
+        payload = self._finalize_answer_payload(
+            question=question,
+            raw_answer=raw_answer,
+            bundle=bundle,
+        )
+        payload.setdefault("trace", {}).setdefault("stage_timings_ms", {})["first_verified_text"] = round(
+            (perf_counter() - request_started) * 1000, 3
+        )
+        # Display only text that passed the post-generation context and evidence checks.
+        yield {"type": "token", "delta": payload.get("answer_markdown", raw_answer)}
+
+        # Optional media must not delay the first verified text.
         illustration = None
         video_result = None
         video_rate_limit_msg = ""
@@ -1141,11 +1160,6 @@ class RAGEngine:
             except Exception as exc:
                 print(f"Illustration generation failed: {exc}")
 
-        payload = self._finalize_answer_payload(
-            question=question,
-            raw_answer=raw_answer,
-            bundle=bundle,
-        )
         if illustration:
             payload["image_url"] = illustration.image_url
             payload["image_bytes"] = (
@@ -1158,11 +1172,6 @@ class RAGEngine:
         if video_rate_limit_msg:
             payload["video_rate_limit_msg"] = video_rate_limit_msg
 
-        # Buffer model output until the post-generation context gate has
-        # inspected it. A wrong-specialty answer must never flash in the UI
-        # before the persisted response is corrected.
-        yield {"type": "token", "delta": payload.get("answer_markdown", raw_answer)}
-
         # Literal transformations are complete outputs; generated health
         # follow-ups would violate the requested task and can introduce facts.
         task_mode = bundle.get("task_mode")
@@ -1172,13 +1181,23 @@ class RAGEngine:
             try:
                 role_config = bundle.get("role_config")
                 _norm_user = (user or "").strip().lower()
-                follow_up_context = self._build_follow_up_patient_context(
-                    vitals=UserStore.get_vitals(_norm_user, limit=None),
-                    medications=UserStore.get_medications(_norm_user),
-                    allergies=UserStore.get_allergies(_norm_user),
-                    conditions=UserStore.get_conditions(_norm_user),
-                    symptom_logs=UserStore.get_symptom_logs(_norm_user, limit=None),
-                )
+                follow_up_context = ""
+                if target_patient_data is not None:
+                    follow_up_context = self._build_follow_up_patient_context(
+                        vitals=target_patient_data.get("vitals") or [],
+                        medications=target_patient_data.get("medications") or [],
+                        allergies=target_patient_data.get("allergies") or [],
+                        conditions=target_patient_data.get("conditions") or [],
+                        symptom_logs=target_patient_data.get("symptom_logs") or [],
+                    )
+                elif _norm_user:
+                    follow_up_context = self._build_follow_up_patient_context(
+                        vitals=UserStore.get_vitals(_norm_user, limit=None),
+                        medications=UserStore.get_medications(_norm_user),
+                        allergies=UserStore.get_allergies(_norm_user),
+                        conditions=UserStore.get_conditions(_norm_user),
+                        symptom_logs=UserStore.get_symptom_logs(_norm_user, limit=None),
+                    )
                 follow_up_questions = self.llm.generate_follow_up_questions(
                     question=question,
                     answer=raw_answer,
@@ -1448,15 +1467,22 @@ class RAGEngine:
         instead of the default.
         """
         normalized_user = user.strip().lower() if user else None
-        conversation_context = build_conversation_context(chat_history, question)
         record_updates: List[Dict] = []
-        capture_profile: Optional[Dict] = None
+        if target_patient_data is not None:
+            capture_profile = target_patient_data.get("user_profile") or {}
+        else:
+            capture_profile = UserStore.get_user_profile(normalized_user) if normalized_user else {}
+        crisis_bundle = self._orchestrator.prescreen_crisis(
+            question, normalized_user, capture_profile, chat_history
+        )
+        if crisis_bundle is not None:
+            return crisis_bundle
+        conversation_context = build_conversation_context(chat_history, question)
 
         # Promote explicit patient-authored facts before loading context so the
         # same answer can use a newly stated medicine or allergy immediately.
         # Never write a clinician's general evidence question into a patient chart.
         if normalized_user and target_patient_data is None:
-            capture_profile = UserStore.get_user_profile(normalized_user)
             capture_role = capture_profile.get("clinical_role") or capture_profile.get(
                 "role", ""
             )

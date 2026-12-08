@@ -71,6 +71,14 @@ def persist_source_artifact(db: Session, source: Dict[str, Any]) -> Optional[Sou
     if existing is not None:
         return existing
 
+    fetched_at = datetime.now(timezone.utc)
+    if source.get("retrieved_at"):
+        try:
+            timestamp = datetime.fromisoformat(str(source["retrieved_at"]))
+            if timestamp.tzinfo is not None and timestamp <= fetched_at:
+                fetched_at = timestamp
+        except ValueError:
+            pass
     artifact = SourceArtifact(
         url=url,
         title=str(source.get("title") or "")[:1024],
@@ -78,7 +86,7 @@ def persist_source_artifact(db: Session, source: Dict[str, Any]) -> Optional[Sou
         jurisdiction="",  # best-effort; not derivable from most retrieved sources today
         source_type=str(source.get("source_type") or "")[:32],
         published_date=str(source.get("year") or "").strip()[:32] or None,
-        retrieved_at=datetime.now(timezone.utc),
+        retrieved_at=fetched_at,
         content_hash=content_hash,
         stored_snapshot_text=snapshot_text,
     )

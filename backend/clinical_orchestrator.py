@@ -34,7 +34,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from time import monotonic
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from backend.clinical_decision_support import (
@@ -292,6 +293,9 @@ class AgenticRetrievalLoop:
         current_location: str = "",
         selected_skills: Optional[List[str]] = None,
         max_iterations: int = 5,
+        retrieval_deadline: Optional[float] = None,
+        medicine_topic: str = "",
+        allow_cached_medicine_fallback: bool = False,
     ) -> Dict:
         """
         Run the agentic retrieval loop.
@@ -408,7 +412,11 @@ class AgenticRetrievalLoop:
             return self.query_expander.expand_with_hyde(question, patient_summary)
 
         evidence_search_question = question
-        if medicines_to_retrieve:
+        if medicines_to_retrieve and medicine_topic:
+            evidence_search_question = (
+                f"{', '.join(medicines_to_retrieve[:4])} {medicine_topic} adverse effect"
+            )
+        elif medicines_to_retrieve:
             evidence_search_question = (
                 f"{', '.join(medicines_to_retrieve[:4])} {question} practical advice "
                 "food timing daily activities alcohol rest side effects contraindications "
@@ -420,14 +428,56 @@ class AgenticRetrievalLoop:
             ("search_pubmed", self._search_pubmed),
         )
         hyde_result = None
-        with ThreadPoolExecutor(max_workers=3) as executor:
+        exact_medicine = (
+            medicines_to_retrieve[0]
+            if medicines_to_retrieve and hasattr(self.official_guidance, "search_medicine")
+            else None
+        )
+        matched_sources = []
+        exact_topics = set(medicine_topic.split())
+        if exact_medicine and medicine_topic and allow_cached_medicine_fallback:
+            cached_sources = self.official_guidance.search_medicine(
+                exact_medicine, limit=4, topic=medicine_topic, cached_only=True
+            )
+            matched_sources = [
+                source
+                for source in cached_sources
+                if exact_topics.issubset(
+                    re.findall(r"\b[a-z]+\b", source.get("detail_snippet", "").lower())
+                )
+            ]
+        # Give live providers a head start. Only a suitable, fresh local source
+        # permits a shorter wait for this routine question.
+        live_deadline = retrieval_deadline
+        if matched_sources and retrieval_deadline is not None:
+            live_deadline = min(retrieval_deadline, monotonic() + 2.5)
+        executor = ThreadPoolExecutor(max_workers=4 if exact_medicine else 3)
+        try:
             search_futures = {
                 executor.submit(search_fn, evidence_search_question): tool_name
                 for tool_name, search_fn in mandatory_tools
             }
             expansion_future = executor.submit(_run_expansion)
+            medicine_future = (
+                executor.submit(
+                    self.official_guidance.search_medicine,
+                    exact_medicine,
+                    limit=4,
+                    refresh=True,
+                    **({"topic": medicine_topic} if medicine_topic else {}),
+                    **({"deadline": live_deadline - 0.1} if live_deadline is not None else {}),
+                )
+                if exact_medicine
+                else None
+            )
+            completed, _ = wait(
+                [*search_futures, expansion_future] + ([medicine_future] if medicine_future else []),
+                timeout=None if live_deadline is None else max(0, live_deadline - monotonic()),
+            )
 
             for future in search_futures:
+                if future not in completed:
+                    continue
                 tool_name = search_futures[future]
                 try:
                     result = future.result()
@@ -464,19 +514,70 @@ class AgenticRetrievalLoop:
                     }
                 )
 
-            try:
-                hyde_result = expansion_future.result()
-            except Exception as exc:
-                logger.warning("Query expansion failed error_type=%s", type(exc).__name__)
+            if expansion_future in completed:
+                try:
+                    hyde_result = expansion_future.result()
+                except Exception as exc:
+                    logger.warning("Query expansion failed error_type=%s", type(exc).__name__)
+            if medicine_future in completed:
+                try:
+                    collected_sources.extend(medicine_future.result())
+                    tool_calls_made.append(
+                        {
+                            "tool": "search_medicine_guidance",
+                            "args": {"medicine": exact_medicine},
+                            "iteration": 0,
+                            "mandatory": True,
+                        }
+                    )
+                except Exception as exc:
+                    logger.warning("Exact medicine lookup failed error_type=%s", type(exc).__name__)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+        if matched_sources:
+            medicine_terms = set(re.findall(r"\b[a-z0-9]+\b", exact_medicine.lower()))
+            has_live_match = any(
+                (exact_topics | medicine_terms).issubset(
+                    re.findall(
+                        r"\b[a-z0-9]+\b",
+                        f"{source.get('title', '')} {source.get('detail_snippet') or source.get('snippet') or ''}".lower(),
+                    )
+                )
+                for source in collected_sources
+            )
+            if not has_live_match:
+                # A fresh fetch for the same URL supersedes an older snapshot.
+                live_urls = {str(source.get("url") or "").rstrip("/") for source in collected_sources}
+                eligible_snapshots = self.official_guidance.search_medicine(
+                    exact_medicine, limit=4, topic=medicine_topic, cached_only=True
+                )
+                fallback_sources = [
+                    source for source in eligible_snapshots
+                    if str(source.get("url") or "").rstrip("/") not in live_urls
+                    and exact_topics.issubset(
+                        re.findall(r"\b[a-z]+\b", source.get("detail_snippet", "").lower())
+                    )
+                ]
+                if fallback_sources:
+                    collected_sources.extend(fallback_sources)
+                    tool_calls_made.append({
+                        "tool": "cached_nhs_medicine_guidance",
+                        "args": {"medicine": exact_medicine},
+                        "iteration": 0,
+                    })
+            retrieval_deadline = live_deadline
 
         # Exact medicine pages are more reliable than asking a general search
         # endpoint to interpret a full chat sentence. This remains additive:
         # failure simply falls back to the searches above.
         if medicines_to_retrieve and hasattr(self.official_guidance, "search_medicine"):
-            for medicine_name in medicines_to_retrieve[:3]:
+            for medicine_name in medicines_to_retrieve[1:3]:
+                if retrieval_deadline is not None and monotonic() >= retrieval_deadline:
+                    break
                 try:
                     medicine_sources = self.official_guidance.search_medicine(
-                        medicine_name, limit=4
+                        medicine_name, limit=4, refresh=True
                     )
                 except Exception as exc:
                     logger.warning(
@@ -503,7 +604,12 @@ class AgenticRetrievalLoop:
             query_variants = hyde_result.query_variants
             hyde_passage = hyde_result.hypothetical_passage
             self._current_hyde_passage = hyde_passage
-            if best_variant and best_variant.strip().lower() != question.strip().lower():
+            if (
+                not collected_sources
+                and best_variant
+                and best_variant.strip().lower() != question.strip().lower()
+                and (retrieval_deadline is None or monotonic() < retrieval_deadline)
+            ):
                 with ThreadPoolExecutor(max_workers=2) as executor:
                     variant_futures = {
                         executor.submit(search_fn, best_variant): tool_name
@@ -553,6 +659,8 @@ class AgenticRetrievalLoop:
                 )
 
         for iteration in range(max_iterations):
+            if retrieval_deadline is not None and monotonic() >= retrieval_deadline:
+                break
             try:
                 response = self.llm.client.chat.completions.create(
                     model=self.llm.AUX_MODEL,
@@ -595,6 +703,8 @@ class AgenticRetrievalLoop:
 
             # Execute each tool call and collect results
             for tc in msg.tool_calls:
+                if retrieval_deadline is not None and monotonic() >= retrieval_deadline:
+                    break
                 fn_name = tc.function.name
                 try:
                     args = json.loads(tc.function.arguments or "{}")
@@ -669,7 +779,7 @@ class AgenticRetrievalLoop:
     def _search_nhs(self, query: str) -> Dict:
         if not query:
             return {"summary": "No query provided.", "sources": []}
-        sources = self.official_guidance.search([query], 1)
+        sources = self.official_guidance.search([query], 1, refresh=True)
         return {
             "sources": sources,
             "summary": f"Found {len(sources)} official guidance sources for '{query}'.",
@@ -678,16 +788,19 @@ class AgenticRetrievalLoop:
     def _search_pubmed(self, query: str) -> Dict:
         if not query:
             return {"summary": "No query provided.", "sources": []}
-        records = self.pubmed.search_article_records(query, 2)
+        records = self.pubmed.search_article_records(query, 2, refresh=True)
         sources: List[Dict] = []
         memory_entries: List[Dict] = []
 
         for record in records:
             pmcid = record.get("pmcid", "")
-            try:
-                sections = self.pubmed.fetch_article_sections(pmcid)
-            except Exception:
-                sections = {}
+            abstract = (record.get("abstract") or "").strip()
+            sections = {}
+            if not abstract:
+                try:
+                    sections = self.pubmed.fetch_article_sections(pmcid, refresh=True)
+                except Exception:
+                    pass
 
             # Pick the best section
             section_text = ""
@@ -746,7 +859,6 @@ class AgenticRetrievalLoop:
                 )
 
             # Also store the abstract
-            abstract = record.get("abstract", "")
             if abstract:
                 abs_key = f"{self.user or 'global'}:pmc:{pmcid}:abstract"
                 sources.append(
@@ -959,6 +1071,21 @@ class ClinicalOrchestrator:
         self.policy_engine = PolicyEngine()
         self.evidence_ranker = EvidenceRanker()
 
+    def prescreen_crisis(
+        self,
+        question: str,
+        user: Optional[str],
+        user_profile: Dict,
+        chat_history: Optional[List[Dict]],
+    ) -> Optional[Dict]:
+        role = self.role_router.resolve(user_profile.get("clinical_role") or user_profile.get("role", ""))
+        if (
+            self.intent_classifier._crisis_prescreen(question, role_key=role.role_key)
+            and not decide_task_mode(question, chat_history, role.role_key).literal_transformation
+        ):
+            return self._build_crisis_bundle(question, user, role)
+        return None
+
     def prepare_bundle(
         self,
         question: str,
@@ -982,6 +1109,7 @@ class ClinicalOrchestrator:
         Returns a dict compatible with RAGEngine._finalize_answer_payload()
         plus new clinical governance and agentic metadata keys.
         """
+        preparation_started = monotonic()
         normalized_user = (user or "").strip().lower() or None
         current_location = current_location_from_profile(user_profile)
 
@@ -991,6 +1119,11 @@ class ClinicalOrchestrator:
         )
         role_config = self.role_router.resolve(clinical_role)
         task_mode = decide_task_mode(question, chat_history, role_config.role_key)
+        if (
+            not task_mode.literal_transformation
+            and self.intent_classifier._crisis_prescreen(question, role_key=role_config.role_key)
+        ):
+            return self._build_crisis_bundle(question, normalized_user, role_config)
         verbatim_recent = list(previous_five_chat or (chat_history or [])[-5:])
 
         # -- Step 2: Patient history context ----------------------------------
@@ -1024,16 +1157,6 @@ class ClinicalOrchestrator:
                 + render_verbatim(verbatim_recent)
             ),
         )
-
-        # Literal transformations operate on quoted/supplied text and do not
-        # assert that embedded clinical content is an active event.
-        if (
-            not task_mode.literal_transformation
-            and self.intent_classifier._crisis_prescreen(
-                question, role_key=role_config.role_key
-            )
-        ):
-            return self._build_crisis_bundle(question, normalized_user, role_config)
 
         # -- Step 4: Moderation -----------------------------------------------
         blocked, category, safe_msg, details = self.moderation.decide(
@@ -1096,6 +1219,29 @@ class ClinicalOrchestrator:
         # Carry the exact medicine name through retrieval and fallback handling.
         # The user's full sentence is usually a poor medicine-site search query.
         question_medications: List[str] = []
+        recent_report = " ".join(
+            str(item.get("content") or "")
+            for item in verbatim_recent[-3:]
+            if item.get("role") == "user"
+        )
+        refers_to_previous_turn = bool(
+            re.match(
+                r"\s*(?:does|would|could|will)\s+(?:that|this)\s+change\s+(?:what|how|whether)\b",
+                question,
+                re.IGNORECASE,
+            )
+        )
+        if refers_to_previous_turn:
+            question_medications = [
+                str(item["name"]).strip()
+                for item in medications or []
+                if item.get("name")
+                and re.search(
+                    r"(?<!\w)" + re.escape(str(item["name"]).strip()) + r"(?!\w)",
+                    recent_report,
+                    re.IGNORECASE,
+                )
+            ][:6]
         medicine_reference = bool(
             re.search(
                 r"\b(?:the\s+)?(?:medication|medicine|antibiotics?|prescription|"
@@ -1132,15 +1278,14 @@ class ClinicalOrchestrator:
                 )
                 + [question]
             )
-            try:
-                question_medications = self.llm.extract_medication_mentions(
-                    medication_extraction_text
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Medication-name extraction failed error_type=%s",
-                    type(exc).__name__,
-                )
+            if not question_medications:
+                try:
+                    question_medications = self.llm.extract_medication_mentions(medication_extraction_text)
+                except Exception as exc:
+                    logger.warning(
+                        "Medication-name extraction failed error_type=%s",
+                        type(exc).__name__,
+                    )
             question_medications = list(
                 dict.fromkeys(
                     str(name).strip()
@@ -1303,6 +1448,7 @@ class ClinicalOrchestrator:
         if graph_hints:
             patient_summary += "\nRelevant health terms: " + ", ".join(graph_hints[:6])
         retrieval_question = task_mode.retrieval_question(question)
+        medicine_topic = ""
         if question_medications:
             recent_user_text = " ".join(
                 str(item.get("content") or "")
@@ -1325,6 +1471,16 @@ class ClinicalOrchestrator:
                 + ", ".join(question_medications)
                 + ". Answer the user's current practical question about this exact medicine."
             )
+            topic_input = question
+            if refers_to_previous_turn and re.search(r"\b(?:cause|likely|change|why)\b", question, re.IGNORECASE):
+                topic_input = f"{recent_report} {question}"
+            topic_words = re.findall(
+                r"\b(?:cough|rash|dizziness|nausea|swelling|headache|vomiting|diarrhoea|diarrhea|fatigue)\b",
+                topic_input.lower(),
+            )
+            medicine_topic = " ".join(dict.fromkeys(topic_words[-3:]))
+            if medicine_topic:
+                retrieval_question += f"\nReported symptom to check against medicine evidence: {medicine_topic}."
             if relevant_conditions:
                 retrieval_question += (
                     "\nEstablished condition from the patient's own record or prior statements: "
@@ -1336,6 +1492,11 @@ class ClinicalOrchestrator:
                 f"{retrieval_question}\n\nConfirmed clinical search topic: "
                 + "; ".join(clinical_context.query_terms)
             )
+        ranking_question = (
+            f"{', '.join(question_medications)} {medicine_topic} adverse effect"
+            if medicine_topic
+            else retrieval_question
+        )
 
         med_names: List[str] = [
             m.get("name", "") for m in (medications or []) if m.get("name")
@@ -1350,6 +1511,7 @@ class ClinicalOrchestrator:
             query_expander=self.query_expander,
         )
 
+        retrieval_deadline = min(monotonic() + 6.0, preparation_started + 8.0)
         try:
             agent_result = agent_loop.run(
                 question=retrieval_question,
@@ -1360,6 +1522,25 @@ class ClinicalOrchestrator:
                 question_medications=question_medications,
                 current_location=current_location,
                 selected_skills=selected_skills,
+                retrieval_deadline=retrieval_deadline,
+                medicine_topic=medicine_topic,
+                allow_cached_medicine_fallback=(
+                    intent.risk_level == "routine"
+                    and policy_decision.action == "allow"
+                    and len(question_medications) == 1
+                    and re.search(
+                        r"\b(?:caus\w*|most likely|side effects?|adverse effects?)\b",
+                        question,
+                        re.IGNORECASE,
+                    )
+                    and not self._requested_guideline_authorities(question)
+                    and not re.search(
+                        r"\b(?:research|trial|studies|study|journal|pubmed|guidelines?|dosage|prescribe|"
+                        r"interactions?|contraindications?|latest|current|recent|updated|today|newest)\b",
+                        question,
+                        re.IGNORECASE,
+                    )
+                ),
             )
         except Exception as exc:
             logger.warning(
@@ -1392,7 +1573,7 @@ class ClinicalOrchestrator:
         ) or [question]
 
         # -- Step 9: Fallback retrieval if agent returned nothing -------------
-        if not collected_sources:
+        if not collected_sources and monotonic() < retrieval_deadline:
             logger.info("Agentic retrieval returned no sources; using direct fallback")
             collected_sources, personal_context, expanded_queries = (
                 self._run_fallback_retrieval(
@@ -1415,7 +1596,7 @@ class ClinicalOrchestrator:
         combined_sources, evidence_quality_report = (
             self.evidence_ranker.rank_and_tier_with_report(
                 sources=raw_sources,
-                question=retrieval_question,
+                question=ranking_question,
                 role_config=role_config,
                 intent=intent,
                 memory_store=self.memory,
@@ -1452,7 +1633,7 @@ class ClinicalOrchestrator:
         # HyDE variant (query_variants[0] was already tried above; [1] never was)
         # so this isn't just repeating the same search verbatim.
         retrieval_retry_attempted = False
-        if not combined_sources:
+        if not combined_sources and monotonic() < retrieval_deadline:
             retrieval_retry_attempted = True
             retry_seed = (
                 query_variants[1]
@@ -1477,7 +1658,7 @@ class ClinicalOrchestrator:
             combined_sources, evidence_quality_report = (
                 self.evidence_ranker.rank_and_tier_with_report(
                     sources=retry_raw,
-                    question=retrieval_question,
+                    question=ranking_question,
                     role_config=role_config,
                     intent=intent,
                     memory_store=self.memory,
@@ -1509,13 +1690,13 @@ class ClinicalOrchestrator:
                 if combined_sources
                 else "no_evidence_after_retry"
             )
+        elif combined_sources:
+            if any(call["tool"] == "cached_nhs_medicine_guidance" for call in tool_calls_made):
+                retrieval_mode = "cached_official_medicine_fallback"
+            else:
+                retrieval_mode = "agentic_multi_source" if tool_calls_made else "live_multi_source"
         else:
-            # retrieval_retry_attempted is only False when combined_sources was
-            # already non-empty after Step 11/11b (that's the retry's trigger
-            # condition), so combined_sources is guaranteed non-empty here.
-            retrieval_mode = (
-                "agentic_multi_source" if tool_calls_made else "live_multi_source"
-            )
+            retrieval_mode = "evidence_search_budget_exhausted"
 
         requested_guideline_authorities = self._requested_guideline_authorities(
             question
@@ -1544,6 +1725,8 @@ class ClinicalOrchestrator:
                 patient_history=patient_history,
                 question_medications=question_medications,
                 context_graph=context_graph,
+                clinical_context=clinical_context,
+                recent_report=recent_report,
                 missing_requested_guideline_authorities=(
                     missing_requested_guideline_authorities
                 ),
@@ -1731,6 +1914,18 @@ class ClinicalOrchestrator:
         role_config: RoleConfig,
     ) -> Dict:
         crisis_response = build_crisis_response(role_config.role_key)
+        if IntentRiskClassifier.sudden_stroke_signs(question):
+            action = (
+                "Activate your local emergency stroke pathway now."
+                if role_config.role_key in {"doctor", "nurse", "midwife", "physiotherapist", "healthcare_professional"}
+                else "Call your local emergency number now. If you are in the UK, call 999. Do not drive."
+            )
+            crisis_response = (
+                f"## Possible stroke\n\n**{action}**\n\n"
+                "Report the sudden symptoms and when they started, or when the person was last "
+                "known to be well. Get emergency help even if the symptoms improve. "
+                "[NHS stroke guidance](https://www.nhs.uk/conditions/stroke/symptoms/)"
+            )
         return {
             "kind": "final",
             "payload": {
@@ -1858,6 +2053,8 @@ class ClinicalOrchestrator:
         decision: ClinicalContextDecision,
     ) -> Dict:
         answer = f"## Quick check before I answer\n{decision.clarifying_question}"
+        if decision.direct_facts:
+            answer += "\n\n" + "\n".join(f"- {fact}" for fact in decision.direct_facts[:4])
         return {
             "kind": "final",
             "payload": {
@@ -1894,6 +2091,8 @@ class ClinicalOrchestrator:
         question_medications: Optional[List[str]] = None,
         context_graph: Optional["ContextGraph"] = None,
         missing_requested_guideline_authorities: Optional[List[str]] = None,
+        clinical_context: Optional[ClinicalContextDecision] = None,
+        recent_report: str = "",
     ) -> Dict:
         limited_answer = self._build_limited_evidence_response(
             question=question,
@@ -1904,6 +2103,65 @@ class ClinicalOrchestrator:
             question_medications=question_medications or [],
             context_graph=context_graph,
         )
+        if (
+            policy_decision.action == "allow"
+            and intent.risk_level not in {"urgent", "crisis"}
+            and clinical_context
+            and clinical_context.safe_for_generation
+            and clinical_context.direct_facts
+        ):
+            facts = "; ".join(clinical_context.direct_facts)
+            if clinical_context.domain == "peak_urinary_flow_rate" and re.search(
+                r"\b(?:asthma|lung function|breathing test)\b", question, re.IGNORECASE
+            ):
+                limited_answer = (
+                    f"The chart records **{facts}**. That measures urine flow, so this reading "
+                    "cannot tell us whether the patient has asthma. If there is a separate breathing "
+                    "test, its report name and result would help identify what was measured."
+                )
+            else:
+                limited_answer = (
+                    f"The chart records **{facts}**. I couldn't verify enough evidence to "
+                    "interpret what this result means for the question you asked."
+                )
+        elif (
+            policy_decision.action == "allow"
+            and intent.risk_level not in {"urgent", "crisis"}
+            and question_medications
+            and re.search(r"\b(?:caus\w*|most likely|why|after|before)\b", question, re.IGNORECASE)
+        ):
+            timeline = [
+                line.strip()
+                for line in re.split(r"(?<=[.!?])\s+", f"{recent_report} {question}")
+                if re.search(r"\b(?:before|after|since|started|began)\b", line, re.IGNORECASE)
+                and any(medicine.lower() in line.lower() for medicine in question_medications)
+            ]
+            if timeline:
+                reported = " ".join(timeline[-2:])[:360].replace("\n", " ")
+                predates_medicine = re.search(
+                    r"\bbefore\b.{0,45}\b(?:first\b.{0,25}\bdose|start(?:ed|ing)?|began)\b",
+                    reported,
+                    re.IGNORECASE,
+                )
+                implication = (
+                    "If the symptom started before the first dose, this medicine cannot explain its "
+                    "original onset. Whether it contributed to a later change is a separate question."
+                    if predates_medicine
+                    else "A symptom that starts after the first dose is compatible with a link, "
+                    "but timing alone does not establish the cause."
+                )
+                next_step = (
+                    'Check the onset against the dated notes and the first administration. In handover, '
+                    'you could say: “I’d like a review of the symptom timeline and what changed after the first dose.”'
+                    if role_config.role_key == "nurse"
+                    else 'When you speak to the care team, say when the symptom began, when the first dose '
+                    'was taken, and what changed afterwards. You can ask: “Could you review this timeline with me?”'
+                )
+                limited_answer = (
+                    f"The timeline you described is relevant: “{reported}”\n\n"
+                    f"{implication} I couldn't verify enough evidence to say what is most likely.\n\n"
+                    f"{next_step}"
+                )
         if missing_requested_guideline_authorities:
             missing_names = ", ".join(missing_requested_guideline_authorities)
             limited_answer = (
@@ -2834,13 +3092,23 @@ class ClinicalOrchestrator:
                 "With that, I can focus on the exact use and explain it in plain language."
             )
 
-        if intent.intent_category in {"general_info", "administrative"}:
+        if intent.intent_category == "administrative" or re.search(
+            r"\b(?:icd(?:[-\s]?\d+)?|snomed|cpt|coding)\b", question, re.IGNORECASE
+        ):
             return include_recorded_relationships(
                 "I could not verify a reliable current source for the specific guidance or code, "
                 "so I will not invent one. Check the current official coding manual or the named "
                 "guideline body for your jurisdiction. If you share the coding system, edition, "
                 "and country, I can retry a focused source check. If the decision is time-sensitive, "
                 "consult a clinician or coding specialist directly."
+            )
+
+        if intent.intent_category == "general_info":
+            return include_recorded_relationships(
+                "I understand the question, but the sources I could verify did not directly support "
+                "an answer. If this is about a report or a decision you need to make, share the exact "
+                "result or decision so I can focus on that. If this affects care today, check with "
+                "the clinician responsible for the decision."
             )
 
         if is_clinical:
