@@ -2103,6 +2103,7 @@ class RAGEngine:
                 else None
             ),
             "generation_mode": bundle.get("_generation_mode", "answer_model"),
+            "evidence_response_standard": "role-grounded-literature-v2",
             "stage_timings_ms": {
                 **bundle.get("_stage_timings_ms", {}),
                 "verification_and_formatting": round(
@@ -3200,7 +3201,7 @@ class RAGEngine:
     def _append_clinical_evidence_trail(
         answer_text: str, sources: List[Dict], role_key: str
     ) -> str:
-        """Map evidence cited in a professional answer to its source title."""
+        """Map cited claims to readable source metadata for every audience."""
         clinical_roles = {
             "doctor",
             "nurse",
@@ -3208,7 +3209,12 @@ class RAGEngine:
             "physiotherapist",
             "healthcare_professional",
         }
-        if role_key not in clinical_roles or "## Evidence Used" in answer_text:
+        heading = (
+            "## Evidence Used"
+            if role_key in clinical_roles
+            else "## Sources Behind This Answer"
+        )
+        if "## Evidence Used" in answer_text or "## Sources Behind This Answer" in answer_text:
             return answer_text
 
         cited_ids: List[str] = []
@@ -3218,7 +3224,7 @@ class RAGEngine:
 
         by_id = {source.get("source_id"): source for source in sources}
         evidence_lines = []
-        for source_id in cited_ids[:3]:
+        for source_id in cited_ids[:4]:
             source = by_id.get(source_id)
             if not source:
                 continue
@@ -3230,11 +3236,23 @@ class RAGEngine:
                 or ""
             ).strip()
             label = f"{authority}: {title}" if authority else title
-            evidence_lines.append(f"- [{source_id}] {label}")
+            year = str(source.get("year") or source.get("updated_at") or "").strip()
+            if len(year) >= 4:
+                year = year[:4]
+            metadata = [year] if year else []
+            if role_key in clinical_roles:
+                tier_label = str(source.get("tier_label") or "").strip()
+                tier_description = str(source.get("tier_description") or "").strip()
+                if tier_label and tier_description:
+                    metadata.append(f"{tier_label}: {tier_description}")
+                elif tier_label:
+                    metadata.append(tier_label)
+            suffix = f" ({'; '.join(metadata)})" if metadata else ""
+            evidence_lines.append(f"- [{source_id}] {label}{suffix}")
 
         if not evidence_lines:
             return answer_text
-        return answer_text.rstrip() + "\n\n## Evidence Used\n" + "\n".join(evidence_lines)
+        return answer_text.rstrip() + f"\n\n{heading}\n" + "\n".join(evidence_lines)
 
     @staticmethod
     def _build_limited_evidence_response(personal_context: List[Dict]) -> str:

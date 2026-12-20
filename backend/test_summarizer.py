@@ -1,4 +1,5 @@
 import json
+from unittest.mock import patch
 
 from backend.role_router import RoleRouter
 from backend.summarizer import LLMHelper
@@ -44,6 +45,35 @@ def _helper_with_fake_client() -> tuple[LLMHelper, _FakeFollowUpCompletions]:
     fake_client = _FakeFollowUpClient()
     helper.client = fake_client
     return helper, fake_client.chat.completions
+
+
+def test_answer_prompt_includes_role_specific_literature_contracts():
+    helper = LLMHelper()
+    role_expectations = {
+        "patient": ("PATIENT EVIDENCE TRANSLATION", "shared-decision points"),
+        "doctor": ("PHYSICIAN EVIDENCE SYNTHESIS", "effect size"),
+        "nurse": ("NURSING EVIDENCE SYNTHESIS", "independent nursing actions"),
+    }
+
+    for role_key, expected_fragments in role_expectations.items():
+        with patch.object(
+            helper, "_complete_response", return_value="Evidence-grounded answer [S1]."
+        ) as complete:
+            helper.answer_question(
+                question="What is the best next step?",
+                context="Relevant evidence context.",
+                source_briefings=[
+                    {"source_id": "S1", "title": "Applicable guideline"}
+                ],
+                role_config=RoleRouter().resolve(role_key),
+            )
+
+        messages = complete.call_args.args[0]
+        system_prompt = messages[0]["content"]
+        assert "EVIDENCE SYNTHESIS STANDARD" in system_prompt
+        assert "Distinguish a guideline recommendation from a research finding" in system_prompt
+        for fragment in expected_fragments:
+            assert fragment in system_prompt
 
 
 def test_follow_up_questions_patient_role_keeps_first_person_voice_prompt():

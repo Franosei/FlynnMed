@@ -2,6 +2,7 @@ from backend.response_templates import (
     DEFAULT_PERSONA_BLOCK,
     build_crisis_response,
     get_conversation_turn_guidance,
+    get_evidence_response_contract,
     get_persona_block,
     get_section_headings,
 )
@@ -89,3 +90,35 @@ def test_health_worker_alias_receives_healthcare_professional_conversation():
 
     assert role.role_key == "healthcare_professional"
     assert "peer-to-peer colleague" in get_conversation_turn_guidance(role.role_key)
+
+
+def test_every_role_gets_the_shared_claim_level_evidence_standard():
+    roles = [
+        "patient",
+        "caregiver",
+        "doctor",
+        "nurse",
+        "midwife",
+        "physiotherapist",
+        "healthcare_professional",
+    ]
+
+    for role in roles:
+        contract = get_evidence_response_contract(role).lower()
+        assert "formal guidance" in contract
+        assert "inline [s#] citation" in contract
+        assert "distinguish association from causation" in contract
+        assert "never invent" in contract
+
+
+def test_role_evidence_contracts_change_the_synthesis_not_the_evidence_base():
+    patient = get_evidence_response_contract("patient").lower()
+    doctor = get_evidence_response_contract("doctor").lower()
+    nurse = get_evidence_response_contract("nurse").lower()
+
+    assert "everyday language" in patient
+    assert "shared-decision" in patient
+    assert "effect size" in doctor
+    assert "applicability to this patient" in doctor
+    assert "independent nursing actions" in nurse
+    assert "measurable observation" in nurse

@@ -275,9 +275,11 @@ The main environment variables are listed below. Evaluation-specific variables a
 
 ### Seeded demo accounts
 
-Container and Procfile deployments seed these fictional records after database
-migrations. The operation is idempotent, so restarts do not duplicate the demo
-charts. To seed a database manually, run `py -m backend.scripts.seed_demo_accounts`.
+On a dedicated demo deployment, set `SEED_DEMO_ACCOUNTS=true` and use
+`sh scripts/release.sh` as the pre-deploy command. The release applies database
+migrations first, then seeds the fictional accounts, charts, and consent grants.
+The seed can run again on later releases without duplicating demo records.
+To seed an already migrated local database, run `py -m backend.scripts.seed_demo_accounts`.
 
 | Professional | Role | Username | Password | Assigned fictional patients |
 | --- | --- | --- | --- | --- |

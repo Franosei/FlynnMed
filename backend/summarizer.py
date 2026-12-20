@@ -66,12 +66,22 @@ class LLMHelper:
         Uses the configured generation model. Inline source citations like [S1] are mandatory.
         """
         if role_config:
-            from backend.response_templates import get_conversation_turn_guidance, get_persona_block
+            from backend.response_templates import (
+                get_conversation_turn_guidance,
+                get_evidence_response_contract,
+                get_persona_block,
+            )
 
             persona = get_persona_block(role_config.role_key)
             conversation_guidance = get_conversation_turn_guidance(role_config.role_key)
+            evidence_response_contract = get_evidence_response_contract(
+                role_config.role_key
+            )
         else:
-            from backend.response_templates import get_conversation_turn_guidance
+            from backend.response_templates import (
+                get_conversation_turn_guidance,
+                get_evidence_response_contract,
+            )
 
             persona = (
                 f"You are {PRODUCT_NAME}, a safe and competent clinical information assistant supporting "
@@ -79,6 +89,7 @@ class LLMHelper:
                 "You provide decisive, evidence-grounded guidance with a clear next-step plan."
             )
             conversation_guidance = get_conversation_turn_guidance("patient")
+            evidence_response_contract = get_evidence_response_contract("patient")
 
         # A clinician asking about a specific patient's chart is not the patient --
         # without an explicit instruction the model defaults to the dominant
@@ -171,6 +182,7 @@ class LLMHelper:
                 "content": (
                     f"{persona}\n\n"
                     f"CONVERSATION STYLE:\n{conversation_guidance}\n\n"
+                    f"{evidence_response_contract}\n\n"
                     f"{operating_contract_prompt(selected_skills or ['response_validation'], current_location)}\n\n"
                     f"{task_mode.prompt_block() if task_mode else ''}\n\n"
                     f"{voice_instruction}"

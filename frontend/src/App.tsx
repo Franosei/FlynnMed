@@ -332,7 +332,12 @@ function Req() {
 }
 
 function FlynnMedMark({ size = 22 }: { size?: number }) {
-  return <span className="flynnmed-mark" aria-hidden="true"><Activity size={size} strokeWidth={1.75} /></span>;
+  return (
+    <span className="flynnmed-mark" aria-hidden="true">
+      <Activity size={size} strokeWidth={1.75} />
+      <i className="mark-spark" />
+    </span>
+  );
 }
 
 function AccessRail({ name }: { name: string }) {
@@ -343,7 +348,28 @@ function AccessRail({ name }: { name: string }) {
         <div><strong>{name}</strong><span>Health portal</span></div>
       </div>
       <div className="access-rail-content">
-        <h2>Continuity<br />of care.</h2>
+        <span className="access-kicker"><i /> One connected view</span>
+        <div className="care-orbit" aria-hidden="true">
+          <span className="orbit-ring orbit-ring--one" />
+          <span className="orbit-ring orbit-ring--two" />
+          <span className="orbit-core"><HeartPulse size={34} strokeWidth={1.55} /></span>
+          <span className="health-orbit-rotor">
+            <span className="health-orbit-item health-orbit-item--one">
+              <span className="health-orbit-token"><HeartPulse size={18} /><b>Listen</b></span>
+            </span>
+            <span className="health-orbit-item health-orbit-item--two">
+              <span className="health-orbit-token"><Activity size={18} /><b>Understand</b></span>
+            </span>
+            <span className="health-orbit-item health-orbit-item--three">
+              <span className="health-orbit-token"><ShieldCheck size={18} /><b>Protect</b></span>
+            </span>
+            <span className="health-orbit-item health-orbit-item--four">
+              <span className="health-orbit-token"><Stethoscope size={18} /><b>Connect</b></span>
+            </span>
+          </span>
+        </div>
+        <h2>Your health,<br /><em>in motion.</em></h2>
+        <p className="access-intro">A calmer place where your story, your care team and trustworthy guidance come together.</p>
         <dl className="portal-roles">
           <div>
             <HeartPulse size={21} aria-hidden="true" />
@@ -542,7 +568,9 @@ function AuthScreen({
         <section className="auth-panel" aria-label="Email verification">
           <div className="portal-form-heading">
             <span className="portal-form-icon"><ShieldCheck size={23} aria-hidden="true" /></span>
+            <span className="portal-kicker">Secure access</span>
             <h1>Verify your email</h1>
+            <p>One quick step keeps your private health space protected.</p>
           </div>
           <p aria-live="polite">
             {verificationDelivery === "failed"
@@ -576,7 +604,9 @@ function AuthScreen({
       <section className="auth-panel" aria-label="Account access">
         <div className="portal-form-heading">
           <span className="portal-form-icon"><ShieldCheck size={23} aria-hidden="true" /></span>
+          <span className="portal-kicker">Your private health space</span>
           <h1>{mode === "Sign in" ? "Sign in to FlynnMed" : "Create your account"}</h1>
+          <p>{mode === "Sign in" ? "Pick up your health story exactly where you left it." : "Bring your health information and care journey into one clear view."}</p>
         </div>
         <div className="segmented portal-switch" role="group" aria-label="Account access mode">
           {(["Sign in", "Create account"] as const).map((item) => (
@@ -613,26 +643,40 @@ function AuthScreen({
             </button>
           </form>
         ) : (
-          <form onSubmit={submitSignup} className="stack">
-            <label>
-              <span>Account role <Req /></span>
-              <select value={role} onChange={(event) => setRole(event.target.value)}>
-                {config.role_options.map((option) => (
-                  <option key={option}>{option}</option>
-                ))}
-              </select>
-            </label>
-            <div className="terms-panel">
-              <strong>{terms.title}</strong>
-              <p>{terms.summary}</p>
-              <ul>
-                {terms.bullets.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-            </div>
-            <p className="field-hint"><Req /> Required fields</p>
-            <div className="form-grid">
+          <form onSubmit={submitSignup} className="stack register-form">
+            <section className="registration-section">
+              <div className="registration-section-head">
+                <span>01</span>
+                <div><strong>Choose your account</strong><small>Select how you will use FlynnMed.</small></div>
+              </div>
+              <div className="registration-role-grid">
+                <label>
+                  <span>Account role <Req /></span>
+                  <select value={role} onChange={(event) => setRole(event.target.value)}>
+                    {config.role_options.map((option) => (
+                      <option key={option}>{option}</option>
+                    ))}
+                  </select>
+                </label>
+                <div className="terms-panel">
+                  <strong>{terms.title}</strong>
+                  <p>{terms.summary}</p>
+                  <ul>
+                    {terms.bullets.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </section>
+
+            <section className="registration-section">
+              <div className="registration-section-head">
+                <span>02</span>
+                <div><strong>Tell us about you</strong><small>These details shape your private health space.</small></div>
+              </div>
+              <p className="field-hint"><Req /> Required fields</p>
+              <div className="form-grid">
               <label>
                 <span>Full name <Req /></span>
                 <input
@@ -701,6 +745,15 @@ function AuthScreen({
                   <option>Other</option>
                 </select>
               </label>
+              </div>
+            </section>
+
+            <section className="registration-section registration-section--secure">
+              <div className="registration-section-head">
+                <span>03</span>
+                <div><strong>Secure your account</strong><small>Use at least eight characters for your password.</small></div>
+              </div>
+              <div className="form-grid">
               <label>
                 <span>Password <Req /></span>
                 <input
@@ -721,28 +774,34 @@ function AuthScreen({
                   placeholder="Repeat your password"
                 />
               </label>
-            </div>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                checked={signupForm.accept_role_terms}
-                onChange={(event) => setSignupForm({ ...signupForm, accept_role_terms: event.target.checked })}
-              />
-              <span>{terms.acknowledgement} <Req /></span>
-            </label>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                checked={signupForm.accept_privacy}
-                onChange={(event) => setSignupForm({ ...signupForm, accept_privacy: event.target.checked })}
-              />
-              <span>I have read the privacy notice and understand account support is available at {config.support_email}. <Req /></span>
-            </label>
-            <button className="primary full" disabled={busy} type="submit">
-              <BadgePlus size={18} />
-              {busy ? "Creating account..." : "Create account"}
-            </button>
-            <p className="field-hint center">A verification code will be emailed to you.</p>
+              </div>
+              <div className="registration-consent">
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={signupForm.accept_role_terms}
+                    onChange={(event) => setSignupForm({ ...signupForm, accept_role_terms: event.target.checked })}
+                  />
+                  <span>{terms.acknowledgement} <Req /></span>
+                </label>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={signupForm.accept_privacy}
+                    onChange={(event) => setSignupForm({ ...signupForm, accept_privacy: event.target.checked })}
+                  />
+                  <span>I have read the privacy notice and understand account support is available at {config.support_email}. <Req /></span>
+                </label>
+              </div>
+              <div className="registration-submit-row">
+                <p><ShieldCheck size={16} /> Your details are encrypted and kept private.</p>
+                <button className="primary" disabled={busy} type="submit">
+                  <BadgePlus size={18} />
+                  {busy ? "Creating account..." : "Create account"}
+                </button>
+              </div>
+              <p className="field-hint center">A verification code will be emailed to you.</p>
+            </section>
           </form>
         )}
         <div className="portal-form-footer">
@@ -799,6 +858,12 @@ function Shell({
   return (
     <div className={`app-shell ${clinician ? "clinician-shell" : "patient-shell"}${sidebarOpen ? "" : " sidebar-collapsed"}`}>
       <a href="#workspace-main" className="skip-workspace">Skip to main content</a>
+      <div className="portal-atmosphere" aria-hidden="true">
+        <span className="portal-blob portal-blob--one" />
+        <span className="portal-blob portal-blob--two" />
+        <span className="portal-blob portal-blob--three" />
+        <span className="portal-path" />
+      </div>
       <aside className="sidebar">
         <div className="brand-block">
           <FlynnMedMark />
@@ -909,19 +974,29 @@ function WorkspaceView({
   return (
     <div className="view-stack">
       <section className="workspace-band record-banner">
-        <div>
+        <div className="record-banner-copy">
           <span className="eyebrow">Patient record</span>
           <h2>{name}</h2>
+          <p>Your health story, connected and always evolving.</p>
           <button className="link-btn record-banner-link" type="button" onClick={() => setView("timeline")}>
             Open health timeline <ArrowRight size={16} aria-hidden="true" />
           </button>
         </div>
-        {snapshot.latest_triage?.next_step && (
-          <div className="triage-strip" data-urgency={clean(snapshot.latest_triage.urgency_level, "routine").toLowerCase()}>
-            <strong>{clean(snapshot.latest_triage.urgency_level, "Routine")}</strong>
-            <span>{clean(snapshot.latest_triage.next_step, "Self-care")}</span>
+        <div className="record-banner-aside">
+          <div className="record-signal" aria-hidden="true">
+            <span className="record-signal-ring record-signal-ring--outer" />
+            <span className="record-signal-ring record-signal-ring--inner" />
+            <span className="record-signal-core"><Activity size={30} /></span>
+            <i className="record-signal-dot record-signal-dot--one" />
+            <i className="record-signal-dot record-signal-dot--two" />
           </div>
-        )}
+          {snapshot.latest_triage?.next_step && (
+            <div className="triage-strip" data-urgency={clean(snapshot.latest_triage.urgency_level, "routine").toLowerCase()}>
+              <strong>{clean(snapshot.latest_triage.urgency_level, "Routine")}</strong>
+              <span>{clean(snapshot.latest_triage.next_step, "Self-care")}</span>
+            </div>
+          )}
+        </div>
       </section>
 
       <section className="metric-grid record-metrics" aria-label="Entries in your health record">

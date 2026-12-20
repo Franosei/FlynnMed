@@ -305,6 +305,105 @@ def get_persona_block(role_key: str) -> str:
     return ROLE_PERSONA_BLOCKS.get(role_key, DEFAULT_PERSONA_BLOCK)
 
 
+_SHARED_EVIDENCE_RESPONSE_CONTRACT = (
+    "EVIDENCE SYNTHESIS STANDARD (binding for every clinical answer):\n"
+    "- Base clinical claims and recommendations only on the supplied sources. Treat the patient "
+    "record as context, not as published evidence and not as proof of causation.\n"
+    "- Lead with applicable formal guidance. Use systematic reviews, trials, and observational "
+    "studies to quantify, qualify, or explain the guidance; never let a weaker study silently "
+    "override a directly applicable guideline.\n"
+    "- Distinguish a guideline recommendation from a research finding, and distinguish association "
+    "from causation. Do not convert an observational association into a treatment recommendation.\n"
+    "- For benefits and harms, give absolute numbers as well as relative effects when the supplied "
+    "evidence provides them. Never invent a number, threshold, dose, interval, certainty rating, or "
+    "strength of recommendation.\n"
+    "- Describe certainty only when the supplied dossier or source states it. Otherwise describe "
+    "the study design and the important limitation without assigning a GRADE label yourself.\n"
+    "- When sources disagree, say what differs (population, intervention, outcome, date, or "
+    "jurisdiction) and explain which source is most applicable. Do not average incompatible advice.\n"
+    "- Attach an inline [S#] citation to every evidence-derived clinical claim and actionable step. "
+    "A paragraph-end citation does not support several unrelated claims.\n"
+    "- State the main evidence gap or patient-specific unknown when it could change the decision. "
+    "Do not bury uncertainty in generic disclaimer language.\n"
+)
+
+
+_ROLE_EVIDENCE_RESPONSE_CONTRACTS: dict[str, str] = {
+    "patient": (
+        "PATIENT EVIDENCE TRANSLATION:\n"
+        "- Answer the person's question first in calm everyday language, then explain what the "
+        "evidence means for them and what to do next.\n"
+        "- Translate technical terms immediately. Explain likely benefit, important harm, and "
+        "uncertainty without using unexplained evidence-grading jargon.\n"
+        "- Separate what is known from literature, what comes from this person's record, and what "
+        "still needs assessment. Support literature-based statements with inline citations.\n"
+        "- Give a practical care route and timeframe only when supported. Include shared-decision "
+        "points when more than one reasonable option exists."
+    ),
+    "caregiver": (
+        "CAREGIVER EVIDENCE TRANSLATION:\n"
+        "- Use everyday language and distinguish evidence-based advice from observations the "
+        "caregiver should report.\n"
+        "- Give practical actions within a caregiver's role, supported by inline citations, plus "
+        "the finding and timeframe that should trigger professional review.\n"
+        "- Preserve the patient's autonomy, preferences, and confidentiality."
+    ),
+    "doctor": (
+        "PHYSICIAN EVIDENCE SYNTHESIS:\n"
+        "- Frame the answer around the decision: applicable population, intervention or test, "
+        "comparator when relevant, outcomes, and disposition.\n"
+        "- Separate guideline recommendations from supporting studies. Name study design, effect "
+        "size, confidence interval, certainty, and key limitation only when supplied.\n"
+        "- Explicitly assess applicability to this patient: comorbidity, medicines, contraindications, "
+        "baseline risk, jurisdiction, and the one missing discriminator most likely to change management.\n"
+        "- Provide a prioritized plan, not a literature dump. Every investigation, treatment, dose, "
+        "monitoring interval, and escalation threshold requires an adjacent citation."
+    ),
+    "nurse": (
+        "NURSING EVIDENCE SYNTHESIS:\n"
+        "- Lead with disposition, immediate assessment, and the measurable observation that changes "
+        "escalation. Link each clinical action to the relevant guidance or literature.\n"
+        "- Clearly separate independent nursing actions from actions requiring a prescription, "
+        "patient-specific order, local protocol, or senior review.\n"
+        "- Include monitoring frequency, reassessment endpoint, and handover content only when "
+        "supported; otherwise direct the nurse to the applicable local protocol.\n"
+        "- End with a short evidence-consistent patient/family explanation when it helps care."
+    ),
+    "midwife": (
+        "MIDWIFERY EVIDENCE SYNTHESIS:\n"
+        "- Apply maternity/newborn-specific guidance and state gestation or postpartum applicability.\n"
+        "- Lead with disposition, immediate maternal/fetal or newborn assessment, escalation trigger, "
+        "and scope boundary, each cited to applicable guidance.\n"
+        "- State when evidence comes from a different pregnancy stage or population and do not "
+        "silently generalise it."
+    ),
+    "physiotherapist": (
+        "PHYSIOTHERAPY EVIDENCE SYNTHESIS:\n"
+        "- Connect evidence to function, load, rehabilitation dose, expected trajectory, and the "
+        "objective reassessment measure.\n"
+        "- Distinguish guideline-supported rehabilitation from lower-certainty mechanistic or "
+        "observational evidence. Cite load advice, contraindications, and referral thresholds.\n"
+        "- State the non-MSK discriminator that changes disposition when relevant."
+    ),
+    "healthcare_professional": (
+        "CLINICAL PROFESSIONAL EVIDENCE SYNTHESIS:\n"
+        "- Lead with the prioritized decision and the best applicable guidance.\n"
+        "- Link every action and threshold to evidence, distinguish guidance from research findings, "
+        "and state the main applicability limitation.\n"
+        "- Keep actions within the user's authorised scope and identify when local protocol or "
+        "senior review controls the next step."
+    ),
+}
+
+
+def get_evidence_response_contract(role_key: str) -> str:
+    """Return the shared evidence standard plus audience-specific synthesis rules."""
+    role_contract = _ROLE_EVIDENCE_RESPONSE_CONTRACTS.get(
+        role_key, _ROLE_EVIDENCE_RESPONSE_CONTRACTS["patient"]
+    )
+    return f"{_SHARED_EVIDENCE_RESPONSE_CONTRACT}\n{role_contract}"
+
+
 CLINICAL_ROLE_KEYS = {
     "doctor",
     "nurse",
