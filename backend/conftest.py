@@ -28,3 +28,13 @@ os.environ["DATA_BACKEND"] = "legacy"
 # does not alter application behaviour outside pytest.
 if not os.getenv("OPENAI_API_KEY"):
     os.environ["OPENAI_API_KEY"] = "test-only-not-a-real-key"
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolated_guidance_page_cache(tmp_path, monkeypatch):
+    """Each test gets its own stored-guidance-page cache, so a page cached by
+    one test can never satisfy another test's late-fetch fallback."""
+    monkeypatch.setenv("PUBLIC_GUIDANCE_CACHE_PATH", str(tmp_path / "guidance_cache.sqlite3"))

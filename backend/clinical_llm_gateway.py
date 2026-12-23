@@ -14,7 +14,16 @@ logger = logging.getLogger(__name__)
 
 _EMAIL = re.compile(r"(?<![\w.-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 _PHONE = re.compile(r"(?<!\w)(?:\+?\d[\d ()-]{7,}\d)(?!\w)")
-_NHS = re.compile(r"(?i)\b(?:NHS|MRN|patient\s*(?:id|number))\s*[:#-]?\s*[A-Z0-9 -]{5,24}\b")
+# Identifier patterns must require an actual identifier. The previous single
+# pattern accepted any letters after "NHS", so ordinary clinical text such as
+# "NHS guidance says ..." or "get help from NHS 111 if" was replaced with
+# [REDACTED_PATIENT_ID] in evidence and answers sent to the model.
+_NHS = re.compile(r"(?i)\bNHS\s*(?:no\.?|number|#)?\s*[:#-]?\s*\d{3}[ -]?\d{3}[ -]?\d{4}\b")
+_PATIENT_ID = re.compile(
+    r"(?i)\b(?:MRN|patient\s*(?:id|number|no\.?))\s*[:#-]?\s*(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{3,23}\b"
+)
+# This product's own MRN format (backend/mrn.py), redacted even unlabelled.
+_FM_MRN = re.compile(r"(?i)\bFM-[A-Z0-9]{4}-[A-Z0-9]{4}\b")
 
 
 class ClinicalLLMPolicyError(RuntimeError):
@@ -38,8 +47,10 @@ def _redact(value):
         if value.startswith("data:") and ";base64," in value[:100]:
             return value
         value = _EMAIL.sub("[REDACTED_EMAIL]", value)
-        value = _PHONE.sub("[REDACTED_PHONE]", value)
-        return _NHS.sub("[REDACTED_PATIENT_ID]", value)
+        value = _NHS.sub("[REDACTED_PATIENT_ID]", value)
+        value = _PATIENT_ID.sub("[REDACTED_PATIENT_ID]", value)
+        value = _FM_MRN.sub("[REDACTED_PATIENT_ID]", value)
+        return _PHONE.sub("[REDACTED_PHONE]", value)
     if isinstance(value, list):
         return [_redact(item) for item in value]
     if isinstance(value, tuple):

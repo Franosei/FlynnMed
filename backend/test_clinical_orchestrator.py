@@ -1347,3 +1347,52 @@ def test_classification_failed_intent_short_circuits_before_retrieval(monkeypatc
     assert payload["trace"]["retrieval_mode"] == "classification_unavailable"
     assert payload["trace"]["crisis_detected"] is False
     assert "could not safely process" in payload["answer_markdown"].lower()
+
+
+def test_publisher_and_pubmed_search_use_keyword_query_not_agent_instructions():
+    searched = {"guidance": [], "research": []}
+
+    def search_guidance(queries, *args, refresh=False, deadline=None, location=""):
+        searched["guidance"].extend(queries)
+        searched["location"] = location
+        return []
+
+    def search_research(query, *args, refresh=False):
+        searched["research"].append(query)
+        return []
+
+    loop = AgenticRetrievalLoop(
+        llm=object(),
+        official_guidance=SimpleNamespace(search=search_guidance),
+        pubmed=SimpleNamespace(search_article_records=search_research),
+        memory=object(),
+        user=None,
+    )
+    loop.run(
+        question=(
+            "Exercise for low back pain?\n\nRetrieval focus for a professional evidence "
+            "review: current formal guidelines; landmark trials."
+        ),
+        search_question="Exercise for low back pain?",
+        patient_summary="",
+        role_key="physiotherapist",
+        pathway_hint="msk",
+        current_location="United Kingdom",
+        max_iterations=0,
+    )
+
+    assert searched["guidance"] == ["Exercise for low back pain?"]
+    assert searched["research"] == ["Exercise for low back pain?"]
+    assert searched["location"] == "United Kingdom"
+
+
+def test_retrieval_has_no_time_limit_unless_configured(monkeypatch):
+    from backend.clinical_orchestrator import _retrieval_time_limit_seconds
+
+    monkeypatch.delenv("RETRIEVAL_TIME_LIMIT_SECONDS", raising=False)
+    assert _retrieval_time_limit_seconds() is None
+    for value in ("0", "", "not-a-number"):
+        monkeypatch.setenv("RETRIEVAL_TIME_LIMIT_SECONDS", value)
+        assert _retrieval_time_limit_seconds() is None
+    monkeypatch.setenv("RETRIEVAL_TIME_LIMIT_SECONDS", "12")
+    assert _retrieval_time_limit_seconds() == 12.0

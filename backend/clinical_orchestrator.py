@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from functools import partial
@@ -130,6 +131,22 @@ _CASE_SENSITIVE_AUTHORITY_ALIASES = {"who", "nice", "sign"}
 # ---------------------------------------------------------------------------
 # Agentic retrieval loop
 # ---------------------------------------------------------------------------
+
+
+
+def _retrieval_time_limit_seconds() -> Optional[float]:
+    """RETRIEVAL_TIME_LIMIT_SECONDS, or None (no limit) when unset/0/invalid."""
+    raw = os.getenv("RETRIEVAL_TIME_LIMIT_SECONDS", "").strip()
+    try:
+        value = float(raw) if raw else 0.0
+    except ValueError:
+        logger.warning("Ignoring invalid RETRIEVAL_TIME_LIMIT_SECONDS=%r", raw)
+        return None
+    return value if value > 0 else None
+
+
+def _before(deadline: Optional[float]) -> bool:
+    return deadline is None or monotonic() < deadline
 
 
 class AgenticRetrievalLoop:
@@ -282,6 +299,9 @@ class AgenticRetrievalLoop:
         # invoked later in the same run during the discretionary loop) can reuse the
         # HyDE passage generated up front instead of the query alone.
         self._current_hyde_passage = ""
+        # The user's explicitly stored location (never inferred); steers the
+        # official-guidance search to local publishers first.
+        self._current_location = ""
 
     def run(
         self,
@@ -298,9 +318,13 @@ class AgenticRetrievalLoop:
         medicine_topic: str = "",
         allow_cached_medicine_fallback: bool = False,
         direct_guidance_futures: Optional[List[Future]] = None,
+        search_question: str = "",
     ) -> Dict:
         """
         Run the agentic retrieval loop.
+
+        ``search_question`` is the keyword-safe text for publisher/PubMed
+        search; ``question`` may carry instruction prose for the agent model.
 
         Returns a dict with:
           collected_sources   list of official-guidance, PubMed and openFDA sources
@@ -308,6 +332,7 @@ class AgenticRetrievalLoop:
           trial_results       list of clinical trial dicts
           tool_calls_made     audit log of every tool call made
         """
+        self._current_location = current_location or ""
         pathway_guidance = {
             "maternity": (
                 "Prioritise RCOG and NICE maternity guidelines. "
@@ -413,14 +438,14 @@ class AgenticRetrievalLoop:
                 return None
             return self.query_expander.expand_with_hyde(question, patient_summary)
 
-        evidence_search_question = question
+        evidence_search_question = search_question or question
         if medicines_to_retrieve and medicine_topic:
             evidence_search_question = (
                 f"{', '.join(medicines_to_retrieve[:4])} {medicine_topic} adverse effect"
             )
         elif medicines_to_retrieve:
             evidence_search_question = (
-                f"{', '.join(medicines_to_retrieve[:4])} {question} practical advice "
+                f"{', '.join(medicines_to_retrieve[:4])} {search_question or question} practical advice "
                 "food timing daily activities alcohol rest side effects contraindications "
                 "allergy warnings official medicine guidance"
             )
@@ -824,8 +849,13 @@ class AgenticRetrievalLoop:
     def _search_nhs(self, query: str, *, deadline: float | None = None) -> Dict:
         if not query:
             return {"summary": "No query provided.", "sources": []}
+        location = getattr(self, "_current_location", "")
         sources = self.official_guidance.search(
-            [query], 1, refresh=True, **({"deadline": deadline} if deadline is not None else {})
+            [query],
+            1,
+            refresh=True,
+            **({"deadline": deadline} if deadline is not None else {}),
+            **({"location": location} if location else {}),
         )
         return {
             "sources": sources,
@@ -1276,7 +1306,11 @@ class ClinicalOrchestrator:
             list(context_graph.search_hints) if context_graph else []
         )
         prefetch_direct = getattr(self.official_guidance, "prefetch_direct_guidance", None)
-        direct_guidance_futures = prefetch_direct(question) if prefetch_direct else []
+        direct_guidance_futures = (
+            (prefetch_direct(question, location=current_location) if current_location else prefetch_direct(question))
+            if prefetch_direct
+            else []
+        )
 
         try:
             intent = self.intent_classifier.classify(
@@ -1572,6 +1606,15 @@ class ClinicalOrchestrator:
                 f"{retrieval_question}\n\nConfirmed clinical search topic: "
                 + "; ".join(clinical_context.query_terms)
             )
+        # Publisher site search and PubMed are keyword engines: the labelled
+        # instruction prose added to retrieval_question above (professional
+        # "Retrieval focus...", "Confirmed clinical search topic:") made
+        # NHS/NICE return nothing for every clinician question. They get the
+        # user's own question plus confirmed topic terms as plain keywords;
+        # the full retrieval_question still goes to the retrieval agent's LLM.
+        search_question = question
+        if clinical_context.query_terms:
+            search_question = f"{question} {' '.join(clinical_context.query_terms)}"
         ranking_question = (
             f"{', '.join(question_medications)} {medicine_topic} adverse effect"
             if medicine_topic
@@ -1591,10 +1634,19 @@ class ClinicalOrchestrator:
             query_expander=self.query_expander,
         )
 
-        retrieval_deadline = min(monotonic() + 6.0, preparation_started + 8.0)
+        # No overall retrieval deadline by default: an answer waits for its
+        # evidence rather than refusing at a fixed cut-off. Every network
+        # request and model call keeps its own timeout, so a failing provider
+        # still cannot hang the request. Set RETRIEVAL_TIME_LIMIT_SECONDS to
+        # restore a cap (measured from the start of preparation).
+        time_limit = _retrieval_time_limit_seconds()
+        retrieval_deadline = (
+            None if time_limit is None else preparation_started + time_limit
+        )
         try:
             agent_result = agent_loop.run(
                 question=retrieval_question,
+                search_question=search_question,
                 patient_summary=patient_summary,
                 role_key=role_config.role_key,
                 pathway_hint=intent.pathway_hint or "general_triage",
@@ -1654,17 +1706,18 @@ class ClinicalOrchestrator:
         ) or [question]
 
         # -- Step 9: Fallback retrieval if agent returned nothing -------------
-        if not collected_sources and monotonic() < retrieval_deadline:
+        if not collected_sources and _before(retrieval_deadline):
             logger.info("Agentic retrieval returned no sources; using direct fallback")
             collected_sources, personal_context, expanded_queries = (
                 self._run_fallback_retrieval(
-                    retrieval_question,
+                    search_question,
                     history_context,
                     graph_hints,
                     pathway_context,
                     clinical_decision,
                     normalized_user,
                     hyde_passage,
+                    current_location=current_location,
                 )
             )
 
@@ -1714,23 +1767,26 @@ class ClinicalOrchestrator:
         # HyDE variant (query_variants[0] was already tried above; [1] never was)
         # so this isn't just repeating the same search verbatim.
         retrieval_retry_attempted = False
-        if not combined_sources and monotonic() < retrieval_deadline:
+        if not combined_sources and _before(retrieval_deadline):
             retrieval_retry_attempted = True
             retry_seed = (
                 query_variants[1]
                 if len(query_variants) > 1 and query_variants[1].strip()
                 else None
             )
-            if not retry_seed or retry_seed.strip().lower() == retrieval_question.strip().lower():
+            if not retry_seed or retry_seed.strip().lower() in {
+                retrieval_question.strip().lower(), search_question.strip().lower()
+            }:
                 retry_seed = None
             retry_collected, retry_personal, retry_queries_used = self._run_fallback_retrieval(
-                retry_seed or retrieval_question,
+                retry_seed or search_question,
                 history_context,
                 graph_hints,
                 pathway_context,
                 clinical_decision,
                 normalized_user,
                 hyde_passage,
+                current_location=current_location,
             )
             retry_raw = self._deduplicate_sources(retry_collected)
             retry_raw, _ = self._exclude_context_incompatible_sources(
@@ -2587,6 +2643,7 @@ class ClinicalOrchestrator:
         clinical_decision: Optional[ClinicalDecision],
         normalized_user: Optional[str],
         hyde_passage: str,
+        current_location: str = "",
     ) -> Tuple[List[Dict], List[Dict], List[str]]:
         """
         Direct (non-agentic) NHS + PubMed retrieval, seeded with `seed_question`.
@@ -2606,7 +2663,11 @@ class ClinicalOrchestrator:
         with ThreadPoolExecutor(max_workers=2) as executor:
             preferred = list(dict.fromkeys(pathway_context.preferred_sources or []))
             official_future = executor.submit(
-                self.official_guidance.search, search_queries, 1, preferred or None
+                self.official_guidance.search,
+                search_queries,
+                1,
+                preferred or None,
+                **({"location": current_location} if current_location else {}),
             )
             pubmed_future = executor.submit(
                 self._retrieve_pubmed_for_queries, search_queries, normalized_user

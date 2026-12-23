@@ -15,7 +15,7 @@ from time import perf_counter
 from backend.rag_system import RAGEngine
 
 
-def run_benchmark(question: str, role: str) -> dict:
+def run_benchmark(question: str, role: str, location: str = "") -> dict:
     rag = RAGEngine(embedding_dir="data/uploads")
     started = perf_counter()
 
@@ -27,6 +27,7 @@ def run_benchmark(question: str, role: str) -> dict:
             "clinical_role": role,
             "role": role,
             "care_context": "Fictional evidence benchmark",
+            **({"current_location": location} if location else {}),
         },
         longitudinal_memory_summary="",
         medications=[],
@@ -107,9 +108,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--role", default="patient")
     parser.add_argument("--question", required=True)
+    parser.add_argument(
+        "--location", default="", help="Fictional stored location, e.g. 'United Kingdom'"
+    )
     args = parser.parse_args()
 
-    payload = run_benchmark(args.question, args.role)
+    payload = run_benchmark(args.question, args.role, args.location)
     trace = payload.get("trace", {})
     sources = payload.get("sources", [])
     report = {

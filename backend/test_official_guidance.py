@@ -27,6 +27,94 @@ def test_pregnancy_anaemia_prefetch_fetches_only_matching_publisher_pages(monkey
     assert engine.prefetch_direct_guidance("What is a lipid profile?") == []
 
 
+def test_common_hypertension_and_lower_uti_questions_prefetch_nice(monkeypatch):
+    calls = []
+
+    def get_page(url, **kwargs):
+        calls.append(url)
+        response = _MedicinePageResponse(url)
+        response.text = (
+            "<main><p>NICE recommendations for adults cover lifestyle, treatment, "
+            "renal function, contraindications and appropriate follow-up.</p></main>"
+        )
+        return response
+
+    monkeypatch.setattr("backend.official_guidance.requests.get", get_page)
+    engine = OfficialGuidanceEngine()
+
+    hypertension = engine.prefetch_direct_guidance(
+        "Which lifestyle measures help adults with hypertension?"
+    )
+    assert [source["title"] for future in hypertension for source in future.result()] == [
+        "Hypertension in adults: diagnosis and management"
+    ]
+
+    cystitis = engine.prefetch_direct_guidance(
+        "What is first-line treatment for uncomplicated acute cystitis?"
+    )
+    assert [source["title"] for future in cystitis for source in future.result()] == [
+        "Urinary tract infection (lower): antimicrobial prescribing"
+    ]
+
+    assert calls == [
+        "https://www.nice.org.uk/guidance/ng136/chapter/Recommendations",
+        "https://www.nice.org.uk/guidance/ng109/chapter/Recommendations",
+    ]
+
+
+def test_direct_guidance_preserves_relevant_recommendation_table_cells(monkeypatch):
+    def get_page(url, **kwargs):
+        response = _MedicinePageResponse(url)
+        response.text = """
+        <main>
+          <p>Use table 1 for non-pregnant women aged 16 years and over.</p>
+          <table>
+            <tr><th>First choices</th><th>Antibiotic, dose and course</th></tr>
+            <tr><td>Nitrofurantoin when eGFR is 45 ml/minute or more</td>
+            <td>100 mg modified-release twice daily for 3 days</td></tr>
+            <tr><td>Trimethoprim when resistance risk is low</td>
+            <td>200 mg twice daily for 3 days</td></tr>
+          </table>
+        </main>
+        """
+        return response
+
+    monkeypatch.setattr("backend.official_guidance.requests.get", get_page)
+    engine = OfficialGuidanceEngine()
+    future, = engine.prefetch_direct_guidance(
+        "First-line treatment for uncomplicated acute cystitis"
+    )
+
+    source, = future.result()
+
+    assert "Nitrofurantoin" in source["detail_snippet"]
+    assert "100 mg modified-release twice daily for 3 days" in source["detail_snippet"]
+    assert "Trimethoprim" in source["detail_snippet"]
+
+
+def test_table_rows_keep_drug_and_keywordless_dose_cell_together():
+    engine = OfficialGuidanceEngine()
+    distractors = "".join(
+        f"<p>Lower urinary tract infection antibiotic prescribing recommendations "
+        f"for cystitis, resistance and renal function, point {i}.</p>"
+        for i in range(8)
+    )
+    html_text = (
+        f"<main>{distractors}<table>"
+        "<tr><td><p>Nitrofurantoin if eGFR 45 ml/minute or more</p></td>"
+        "<td><p>100 mg modified-release twice a day for 3 days</p></td></tr>"
+        "</table></main>"
+    )
+
+    paragraphs = engine._page_paragraphs(html_text, min_length=20)
+
+    assert (
+        "Nitrofurantoin if eGFR 45 ml/minute or more | "
+        "100 mg modified-release twice a day for 3 days"
+    ) in paragraphs
+    assert "100 mg modified-release twice a day for 3 days" not in paragraphs
+
+
 def test_sore_throat_excerpt_preserves_emergency_route_with_short_symptom_list(monkeypatch):
     def get_page(url, **kwargs):
         response = _MedicinePageResponse(url)
@@ -40,7 +128,10 @@ def test_sore_throat_excerpt_preserves_emergency_route_with_short_symptom_list(m
     monkeypatch.setattr("backend.official_guidance.requests.get", get_page)
     future, = OfficialGuidanceEngine().prefetch_direct_guidance("I have a severe sore throat")
     source, = future.result(timeout=2)
-    assert "Call emergency services now if: you cannot swallow you are drooling" in source["detail_snippet"]
+    assert (
+        "Immediate action required: Call emergency services now if: "
+        "you cannot swallow; you are drooling"
+    ) in source["detail_snippet"]
 
 
 class _MedicinePageResponse:
@@ -309,3 +400,221 @@ def test_search_runs_all_official_providers_and_isolates_failure(monkeypatch):
         "S4",
         "S5",
     ]
+
+
+def test_slow_page_enrichment_keeps_official_search_summary(monkeypatch):
+    release = Event()
+    engine = OfficialGuidanceEngine()
+    source = {
+        "title": "Hypertension in adults",
+        "url": "https://www.nice.org.uk/guidance/ng136",
+        "snippet": "Recommendations on diagnosing and managing hypertension in adults.",
+        "authority": "NICE",
+        "source_type": "official_guidance",
+    }
+
+    def slow_enrichment(item, **kwargs):
+        release.wait(timeout=2)
+        return {**item, "detail_snippet": "Late full-page excerpt"}
+
+    monkeypatch.setattr(engine, "_fetch_page_excerpt", slow_enrichment)
+    try:
+        enriched = engine._enrich_with_page_content(
+            [source], deadline=monotonic() + 0.05
+        )
+    finally:
+        release.set()
+
+    assert len(enriched) == 1
+    assert enriched[0]["authority"] == "NICE"
+    assert enriched[0]["detail_snippet"] == source["snippet"]
+
+
+def test_failed_page_enrichment_keeps_official_search_summary(monkeypatch):
+    engine = OfficialGuidanceEngine()
+    source = {
+        "title": "Lower UTI antimicrobial prescribing",
+        "url": "https://www.nice.org.uk/guidance/ng109",
+        "snippet": "Antimicrobial prescribing recommendations for lower urinary tract infection.",
+        "authority": "NICE",
+        "source_type": "official_guidance",
+    }
+    monkeypatch.setattr(
+        engine,
+        "_fetch_page_excerpt",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("publisher timeout")),
+    )
+
+    enriched = engine._enrich_with_page_content([source])
+
+    assert len(enriched) == 1
+    assert enriched[0]["detail_snippet"] == source["snippet"]
+
+
+def _record_providers(monkeypatch, engine, results):
+    calls = []
+
+    def provider(name):
+        def run(query, limit):
+            calls.append(name)
+            return results.get(name, [])
+        return run
+
+    for name in ("nice", "nhs", "medlineplus", "cdc", "myhealthfinder", "va_dod"):
+        monkeypatch.setattr(engine, f"_search_{name}", provider(name))
+    monkeypatch.setattr(engine, "_enrich_with_page_content", lambda sources, **kwargs: sources)
+    return calls
+
+
+def test_uk_location_queries_uk_publishers_only_when_they_answer(monkeypatch):
+    engine = OfficialGuidanceEngine()
+    calls = _record_providers(
+        monkeypatch, engine, {"nhs": [{"url": "https://nhs/uti"}], "cdc": [{"url": "https://cdc/uti"}]}
+    )
+
+    sources = engine.search("urine infection", location="Leeds, England")
+
+    assert sorted(calls) == ["nhs", "nice"]
+    assert [source["url"] for source in sources] == ["https://nhs/uti"]
+
+
+def test_local_jurisdiction_falls_back_to_other_publishers_when_empty(monkeypatch):
+    engine = OfficialGuidanceEngine()
+    calls = _record_providers(monkeypatch, engine, {"nice": [{"url": "https://nice/x"}]})
+
+    sources = engine.search("rare topic", location="United States")
+
+    assert set(calls[:4]) == {"medlineplus", "cdc", "myhealthfinder", "va_dod"}
+    assert set(calls[4:]) == {"nice", "nhs"}
+    assert [source["url"] for source in sources] == ["https://nice/x"]
+
+
+def test_unknown_location_keeps_full_parallel_search(monkeypatch):
+    engine = OfficialGuidanceEngine()
+    calls = _record_providers(monkeypatch, engine, {"nhs": [{"url": "https://nhs/1"}]})
+
+    engine.search("asthma", location="Lagos")
+
+    assert sorted(calls) == ["cdc", "medlineplus", "myhealthfinder", "nhs", "nice", "va_dod"]
+
+
+def test_jurisdiction_for_location_requires_an_explicit_country():
+    from backend.official_guidance import jurisdiction_for_location
+
+    assert jurisdiction_for_location("Cardiff, Wales") == "UK"
+    assert jurisdiction_for_location("United Kingdom") == "UK"
+    assert jurisdiction_for_location("Austin, USA") == "US"
+    assert jurisdiction_for_location("Manchester") == ""
+    assert jurisdiction_for_location("") == ""
+    assert jurisdiction_for_location("UK / USA") == ""
+
+
+def test_direct_uk_routes_are_skipped_for_a_known_us_location(monkeypatch):
+    monkeypatch.setattr(
+        "backend.official_guidance.requests.get",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no UK page fetch expected")),
+    )
+    engine = OfficialGuidanceEngine()
+
+    assert engine.prefetch_direct_guidance("hypertension lifestyle", location="USA") == []
+
+
+def test_nice_search_sends_clinical_keywords_not_the_full_sentence(monkeypatch):
+    sent = {}
+
+    def get(url, params=None, **kwargs):
+        sent["q"] = params["q"]
+        return _MedicinePageResponse(url)
+
+    monkeypatch.setattr("backend.official_guidance.requests.get", get)
+    OfficialGuidanceEngine()._search_nice(
+        "What exercise-based management does guidance recommend for non-specific low back pain?", 1
+    )
+
+    assert sent["q"] == "exercise-based non-specific low back pain"
+
+
+def test_urgency_question_keeps_labelled_nhs_care_routes():
+    engine = OfficialGuidanceEngine()
+    html_text = """
+    <main>
+      <h2>Symptoms of a UTI</h2><p>Symptoms may include:</p><ul><li>pain when peeing</li></ul>
+      <h3>Symptoms in older, frail people</h3>
+      <p>In older, frail people, symptoms of a UTI may also include:</p>
+      <ul><li>changes in behaviour, such as acting confused</li></ul>
+      <h2>Urgent advice: Ask for an urgent GP appointment or get help from NHS 111 if:</h2>
+      <p>You think someone you care for may have a UTI and:</p>
+      <ul><li>you're aged 65 or older</li><li>you have diabetes</li></ul>
+      <h2>Immediate action required: Call 999 or go to A&amp;E now if:</h2>
+      <ul><li>you are confused, drowsy, or have difficulty speaking</li></ul>
+      <h2>Causes</h2><p>UTIs are usually caused by bacteria entering the urinary tract area.</p>
+    </main>
+    """
+
+    excerpt = engine._extract_relevant_paragraphs(
+        html_text, "My elderly mother may have a urine infection. What signs need urgent help?"
+    )
+
+    assert (
+        "Urgent advice: Ask for an urgent GP appointment or get help from NHS 111 if: "
+        "You think someone you care for may have a UTI and: you're aged 65 or older; you have diabetes"
+    ) in excerpt
+    assert (
+        "Immediate action required: Call 999 or go to A&E now if: "
+        "you are confused, drowsy, or have difficulty speaking"
+    ) in excerpt
+    assert "Symptoms in older, frail people: In older, frail people" in excerpt
+
+
+def test_nice_guideline_results_point_at_recommendations_chapter():
+    rewrite = OfficialGuidanceEngine._nice_recommendations_url
+
+    assert (
+        rewrite("https://www.nice.org.uk/guidance/ng59")
+        == "https://www.nice.org.uk/guidance/ng59/chapter/Recommendations"
+    )
+    assert rewrite("https://www.nice.org.uk/guidance/qs155") == "https://www.nice.org.uk/guidance/qs155"
+    assert (
+        rewrite("https://www.nice.org.uk/guidance/ng136/chapter/Recommendations")
+        == "https://www.nice.org.uk/guidance/ng136/chapter/Recommendations"
+    )
+
+
+def test_late_page_fetch_uses_stored_publisher_page_not_search_summary(monkeypatch):
+    url = "https://www.nice.org.uk/guidance/ng59/chapter/Recommendations"
+
+    def live_page(requested, **kwargs):
+        response = _MedicinePageResponse(requested)
+        response.text = (
+            "<main><h4>Non-pharmacological interventions</h4>"
+            "<article class='numbered-paragraph recommendation'><div><p>Consider a group "
+            "exercise programme for people with a flare-up of low back pain.</p></div></article></main>"
+        )
+        return response
+
+    monkeypatch.setattr("backend.official_guidance.requests.get", live_page)
+    engine = OfficialGuidanceEngine()
+    source = {
+        "title": "Low back pain and sciatica in over 16s",
+        "url": url,
+        "query": "exercise for low back pain",
+        "snippet": "This guideline covers assessing and managing low back pain.",
+        "authority": "NICE",
+    }
+    engine._fetch_page_excerpt(source)  # an earlier request fetched it live
+
+    release = Event()
+
+    def slow(*args, **kwargs):
+        release.wait(timeout=2)
+        raise RuntimeError("too late")
+
+    monkeypatch.setattr(engine, "_fetch_page_excerpt", slow)
+    try:
+        enriched, = engine._enrich_with_page_content([source], deadline=monotonic() + 0.05)
+    finally:
+        release.set()
+
+    assert "group exercise programme" in enriched["detail_snippet"]
+    assert enriched["content_origin"] == "stored_publisher_page"
+    assert enriched["retrieved_at"]

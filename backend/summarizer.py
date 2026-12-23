@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Generator, Optional, TYPE_CHECKING
 
 from dotenv import load_dotenv
@@ -27,6 +28,10 @@ class LLMHelper:
     ANSWER_MODEL = configured_openai_model()
     AUX_MODEL = ANSWER_MODEL
     REQUEST_TIMEOUT_SECONDS = 120.0
+    # Claim checks are small JSON classifications. A hung call previously held
+    # an answer for the full client timeout (150 s observed); fail fast so the
+    # caller's single retry runs, and still fail closed if that also fails.
+    CLAIM_CHECK_TIMEOUT_SECONDS = 30.0
 
     def __init__(self, model: Optional[str] = None):
         self.model = model or self.ANSWER_MODEL
@@ -740,6 +745,7 @@ class LLMHelper:
             ],
             temperature=0,
             response_format={"type": "json_object"},
+            timeout=self.CLAIM_CHECK_TIMEOUT_SECONDS,
         )
         raw = response.choices[0].message.content.strip()
         payload = json.loads(raw)
@@ -840,17 +846,32 @@ class LLMHelper:
         }
         source_block = "\n".join(
             f"[{s['source_id']}] {s.get('title', '')} -- "
-            f"{source_text_by_id[s['source_id']][:1500]}"
+            f"{source_text_by_id[s['source_id']][:3200]}"
             for s in source_briefings[:8]
         )
 
         chunks = self._split_answer_for_claim_check(answer_markdown)
-        seen_claim_keys: set = set()
-        merged: list[dict] = []
-        for chunk in chunks:
-            chunk_claims = self._check_claim_alignment_chunk(
+
+        def check(chunk: str) -> list[dict]:
+            return self._check_claim_alignment_chunk(
                 chunk, source_block, passage_id_by_source, source_text_by_id
             )
+
+        # Chunks are independent LLM calls; long clinician answers produced
+        # 3-5 of them serially, dominating end-to-end latency. Run them
+        # concurrently but merge in answer order so dedupe/cap stay
+        # deterministic. Any chunk failure still raises (fail-closed: the
+        # caller's _retry_once then blocks the answer rather than shipping
+        # a partially verified one).
+        if len(chunks) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(chunks), 6)) as pool:
+                chunk_results = list(pool.map(check, chunks))
+        else:
+            chunk_results = [check(chunk) for chunk in chunks]
+
+        seen_claim_keys: set = set()
+        merged: list[dict] = []
+        for chunk_claims in chunk_results:
             for claim in chunk_claims:
                 key = " ".join(claim["claim"].casefold().split())
                 if key in seen_claim_keys:

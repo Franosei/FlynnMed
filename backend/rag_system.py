@@ -1900,10 +1900,14 @@ class RAGEngine:
         # appropriately for who's actually asking (see role_key there).
         role_config = bundle.get("role_config")
         if combined_sources:
+            claim_check_started = perf_counter()
             claim_alignment, alignment_ok = _retry_once(
                 self.llm.check_claim_source_alignment,
                 answer_markdown=raw_answer,
                 source_briefings=combined_sources,
+            )
+            bundle.setdefault("_stage_timings_ms", {})["claim_check"] = round(
+                (perf_counter() - claim_check_started) * 1000, 3
             )
             if not alignment_ok:
                 claim_alignment = []
@@ -1935,6 +1939,7 @@ class RAGEngine:
                     # so "failed" here means a no-op return, not an exception
                     # -- retry once on that condition instead of on exceptions.
                     rewritten = ""
+                    correction_started = perf_counter()
                     for _attempt in range(2):
                         rewritten = self.llm.apply_claim_corrections(
                             answer_markdown=raw_answer,
@@ -1945,6 +1950,9 @@ class RAGEngine:
                         )
                         if rewritten and rewritten.strip() and rewritten != raw_answer:
                             break
+                    bundle.setdefault("_stage_timings_ms", {})["claim_correction"] = round(
+                        (perf_counter() - correction_started) * 1000, 3
+                    )
                     if rewritten and rewritten.strip() and rewritten != raw_answer:
                         raw_answer = rewritten
                         claim_correction_applied = True
